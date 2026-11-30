@@ -1,0 +1,24 @@
+# systemd 服务：让 agentgate 开机自启、崩溃自动重启。
+# 安装方法见 README 的“作为系统服务运行”。
+[Unit]
+Description=agentgate - web terminal gateway for coding agents
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+# 换成你自己的用户名
+User=CHANGE_ME
+# /etc/agentgate.env 里写 AG_MASTER_KEY=... 等配置，权限设成 600
+EnvironmentFile=/etc/agentgate.env
+WorkingDirectory=/var/lib/agentgate
+ExecStart=/usr/local/bin/agentgate serve
+Restart=on-failure
+RestartSec=3
+# 安全加固：不能提权、文件系统大部分只读
+NoNewPrivileges=true
+ProtectSystem=strict
+ReadWritePaths=/var/lib/agentgate
+PrivateTmp=true
+
+[Install]
+WantedBy=multi-user.target

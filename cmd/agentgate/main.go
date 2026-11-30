@@ -1,0 +1,117 @@
+// agentgate：自托管的 Agent 终端网关（第一阶段：Web 终端 + tmux 持久会话）。
+package main
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"log"
+	"net/http"
+	"os"
+	"os/signal"
+	"path/filepath"
+	"syscall"
+	"time"
+
+	"github.com/LiQingYu579/agentgate/internal/server"
+	"github.com/LiQingYu579/agentgate/internal/store"
+	"github.com/LiQingYu579/agentgate/internal/vault"
+	"github.com/LiQingYu579/agentgate/web"
+)
+
+func main() {
+	if len(os.Args) > 1 {
+		switch os.Args[1] {
+		case "genkey":
+			k, err := vault.GenerateKey()
+			if err != nil {
+				log.Fatal(err)
+			}
+			fmt.Println(k)
+			return
+		case "serve":
+		default:
+			fmt.Fprintln(os.Stderr, "用法: agentgate [serve|genkey]")
+			os.Exit(2)
+		}
+	}
+	if err := run(); err != nil {
+		log.Fatal(err)
+	}
+}
+
+func env(key, def string) string {
+	if v := os.Getenv(key); v != "" {
+		return v
+	}
+	return def
+}
+
+func run() error {
+	addr := env("AG_ADDR", "127.0.0.1:8080")
+	dataDir := env("AG_DATA_DIR", "./data")
+	publicURL := env("AG_PUBLIC_URL", "http://"+addr)
+
+	keyText := os.Getenv("AG_MASTER_KEY")
+	if keyText == "" {
+		return errors.New("缺少环境变量 AG_MASTER_KEY。先运行 `agentgate genkey` 生成一个，并妥善保存（丢了就解不开已保存的 SSH 凭据）")
+	}
+	key, err := vault.ParseKey(keyText)
+	if err != nil {
+		return err
+	}
+	v, err := vault.New(key)
+	if err != nil {
+		return err
+	}
+
+	if err := os.MkdirAll(dataDir, 0o700); err != nil {
+		return err
+	}
+	st, err := store.Open(filepath.Join(dataDir, "agentgate.db"))
+	if err != nil {
+		return fmt.Errorf("打开数据库失败: %w", err)
+	}
+	defer st.Close()
+
+	srv := server.New(server.Config{
+		Store:        st,
+		Vault:        v,
+		Static:       web.Dist(),
+		SecureCookie: os.Getenv("AG_SECURE_COOKIE") == "1",
+	})
+
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+
+	if n, err := st.CountUsers(ctx); err != nil {
+		return err
+	} else if n == 0 {
+		tok := srv.NewSetupToken()
+		log.Printf("首次启动。用浏览器打开下面的链接创建管理员（链接只在本次运行有效）：\n\n    %s/#/setup?token=%s\n", publicURL, tok)
+	}
+	go srv.CleanupLoop(ctx)
+
+	hs := &http.Server{
+		Addr:              addr,
+		Handler:           srv.Handler(),
+		ReadHeaderTimeout: 10 * time.Second,
+	}
+	errc := make(chan error, 1)
+	go func() {
+		log.Printf("agentgate 正在监听 %s", addr)
+		errc <- hs.ListenAndServe()
+	}()
+
+	select {
+	case err := <-errc:
+		return err
+	case <-ctx.Done():
+	}
+	log.Printf("正在停止……（tmux 里的程序不受影响）")
+	shutdownCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	// 注意：Shutdown 不会等 WebSocket 这种被接管的连接，它们会随进程退出断开，
+	// 浏览器会自动重连，tmux 会话保留。
+	return hs.Shutdown(shutdownCtx)
+}

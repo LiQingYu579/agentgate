@@ -1,0 +1,72 @@
+// api.ts：和 Go 网关通信的所有 HTTP 请求都在这里。
+
+export interface User {
+  id: number
+  username: string
+}
+
+export interface Host {
+  id: number
+  name: string
+  address: string
+  port: number
+  username: string
+  auth_type: 'password' | 'key'
+  host_key: string
+  created_at: number
+}
+
+export interface TmuxSession {
+  name: string
+  windows: number
+  attached: number
+  created: number
+  valid: boolean
+}
+
+export class ApiError extends Error {
+  constructor(public status: number, message: string) {
+    super(message)
+  }
+}
+
+async function request<T>(method: string, path: string, body?: unknown): Promise<T> {
+  const headers: Record<string, string> = {}
+  if (method !== 'GET') headers['X-Agentgate'] = '1' // 网关要求的防 CSRF 请求头
+  if (body !== undefined) headers['Content-Type'] = 'application/json'
+  const resp = await fetch(path, {
+    method,
+    headers,
+    body: body === undefined ? undefined : JSON.stringify(body),
+    credentials: 'same-origin',
+  })
+  let data: any = {}
+  try {
+    data = await resp.json()
+  } catch {
+    /* 非 JSON 响应 */
+  }
+  if (!resp.ok) throw new ApiError(resp.status, data?.error || `请求失败（${resp.status}）`)
+  return data as T
+}
+
+export const api = {
+  status: () => request<{ setup_needed: boolean; user?: User }>('GET', '/api/status'),
+  setup: (token: string, username: string, password: string) =>
+    request<{ user: User }>('POST', '/api/setup', { token, username, password }),
+  login: (username: string, password: string) => request<{ user: User }>('POST', '/api/login', { username, password }),
+  logout: () => request<{}>('POST', '/api/logout'),
+  hosts: () => request<Host[]>('GET', '/api/hosts'),
+  createHost: (h: {
+    name: string
+    address: string
+    port: number
+    username: string
+    auth_type: string
+    password?: string
+    private_key?: string
+  }) => request<Host>('POST', '/api/hosts', h),
+  deleteHost: (id: number) => request<{}>('DELETE', `/api/hosts/${id}`),
+  resetHostKey: (id: number) => request<{}>('DELETE', `/api/hosts/${id}/hostkey`),
+  sessions: (id: number) => request<{ tmux: boolean; sessions: TmuxSession[] }>('GET', `/api/hosts/${id}/sessions`),
+}
