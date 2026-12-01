@@ -2,7 +2,9 @@
 
 # 国内网络默认用镜像，可以用 make GOPROXY=https://proxy.golang.org,direct 覆盖
 GOPROXY ?= https://goproxy.cn,direct
-NPM_REGISTRY ?= https://registry.npmmirror.com
+# npm 默认用腾讯镜像：npmmirror 对新发布的包有同步延迟，会 404。
+# 覆盖示例：make web NPM_REGISTRY=https://registry.npmjs.org
+NPM_REGISTRY ?= https://mirrors.cloud.tencent.com/npm
 export GOPROXY
 
 all: build

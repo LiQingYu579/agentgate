@@ -7,7 +7,7 @@
 - 阶段 2(完成,2026-12-01):网关持有会话(`internal/term`)、环形缓冲、偏移量续传 WS 协议、终端尺寸归属。已推送,GitHub Actions 首次运行全绿。
 
 ## 进行中 / 待办
-- [ ] 修复 `web/src/connection.ts`:缺少 `helloDeadline`,服务端无 hello 响应时页面卡在「重连中」。
+- [x] 修复 `web/src/connection.ts`:加 10 秒 `helloDeadline`(已推送,4dc19fd)。注意:它短于服务端 SSH 拨号超时 15 秒,主机不可达时页面会一直「重连中」而看不到错误,待定。
 - [ ] 手机端体验(按键栏、软键盘、锁屏恢复)。
 - [ ] "Agent 等待输入"检测 + 推送通知(依赖阶段 2 的会话与缓冲)。
 - [ ] 评估 Claude Code CLI 装到 VM 上(等学校网关信息)。
@@ -20,3 +20,4 @@
 
 ## 变更记录
 - 2026-12-01:新增 CLAUDE.md(含 Compact instructions)、本文件、.claude/settings.json 内容草稿。
+- 2026-12-01:package-lock.json 改用官方源生成(CI 无法访问国内镜像);`make web` 默认镜像从 npmmirror 换成腾讯镜像(npmmirror 缺 rollup 4.69.2,404);package.json 用 overrides 固定 rollup 4.69.1。

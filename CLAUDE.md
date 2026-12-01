@@ -15,7 +15,9 @@
 - `make run`:编译并启动;换端口用 `AG_ADDR=0.0.0.0:8090 make run`
 
 ## 环境约定
-- 用户在中国:依赖默认走国内镜像(goproxy.cn、npmmirror);dl.google.com 不可达。
+- 用户在中国:依赖默认走国内镜像(goproxy.cn、腾讯 npm 镜像);dl.google.com 不可达。
+- npmmirror 对新发布的包有同步延迟,会 404,所以 `make web` 默认用腾讯镜像(`NPM_REGISTRY`,可覆盖)。
+- `web/package-lock.json` 必须用官方源生成(resolved 全是 registry.npmjs.org),否则 GitHub Actions 下载失败;本地 `npm ci --registry=...` 会自动换成镜像地址。
 - 测试 VM:Ubuntu 24.04,10.1.130.42,用户 ubuntu。VM 上用 `source /etc/profile.d/agentgate-dev.sh` 加载 Go/Node。
 - 远端仓库:git@github.com:LiQingYu579/agentgate.git,分支 main。提交邮箱用 GitHub noreply。
 - CI:`.github/workflows/ci.yml`(go vet、go test -race、web build)。
