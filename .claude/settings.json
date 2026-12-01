@@ -1,0 +1,28 @@
+﻿{
+  "env": {
+    "CLAUDE_AUTOCOMPACT_PCT_OVERRIDE": "70"
+  },
+  "permissions": {
+    "deny": [
+      "Read(./data/**)",
+      "Read(./**/*.key)",
+      "Read(./.env*)",
+      "Bash(rm -rf:*)",
+      "Bash(git push --force:*)",
+      "Bash(git reset --hard:*)"
+    ]
+  },
+  "hooks": {
+    "SessionStart": [
+      {
+        "matcher": "startup|resume|compact",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "cat docs/PROGRESS.md; echo '--- git log ---'; git log --oneline -10; echo '--- git status ---'; git status --short"
+          }
+        ]
+      }
+    ]
+  }
+}
