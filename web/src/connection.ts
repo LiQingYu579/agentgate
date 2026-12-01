@@ -30,6 +30,9 @@ export class TermConnection {
   private timer: number | undefined
   private pingTimer: number | undefined
   private pongDeadline: number | undefined
+  // 新连接 10 秒内没收到 hello 就放弃重来。浏览器切到后台再回来时，
+  // 新建的 WebSocket 有时会卡在"连接中"，既不成功也不报错，没有这个超时就会一直显示"重连中"。
+  private helloDeadline: number | undefined
   private stopped = false
   private ready = false // 收到 hello 之后才能发输入
   private everOpen = false
@@ -89,6 +92,7 @@ export class TermConnection {
   private drop() {
     clearInterval(this.pingTimer)
     clearTimeout(this.pongDeadline)
+    clearTimeout(this.helloDeadline)
     this.ready = false
     const ws = this.ws
     this.ws = null
@@ -119,6 +123,7 @@ export class TermConnection {
     ws.binaryType = 'arraybuffer'
     this.ws = ws
     this.setStatus(this.everOpen ? 'reconnecting' : 'connecting')
+    this.helloDeadline = window.setTimeout(() => this.giveUp(gen), 10_000)
 
     ws.onmessage = (e) => {
       if (gen !== this.gen) return
@@ -127,6 +132,7 @@ export class TermConnection {
       switch (m.t) {
         case 'hello': {
           // reset：网关让我们清屏重来；否则接下来的数据正好接在已有内容后面
+          clearTimeout(this.helloDeadline)
           if (m.reset || this.offset === null) this.h.onReset()
           this.sid = m.sid
           this.offset = m.offset
