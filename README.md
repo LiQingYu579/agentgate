@@ -1,5 +1,7 @@
 # agentgate
 
+[![CI](https://github.com/LiQingYu579/agentgate/actions/workflows/ci.yml/badge.svg)](https://github.com/LiQingYu579/agentgate/actions/workflows/ci.yml)
+
 自托管的 Web 终端网关：在自己的 Linux 服务器上用 tmux 跑 Claude Code、Codex 等编码 Agent，
 从电脑或手机浏览器随时接上去看、回答、继续。关掉网页、手机锁屏、换设备，Agent 都不会停。
 
@@ -40,6 +42,7 @@ make run                                 # 编译并启动，监听 0.0.0.0:8080
 | `AG_DATA_DIR` | `./data` | 数据库所在目录 |
 | `AG_PUBLIC_URL` | `http://<AG_ADDR>` | 只用于打印初始化链接 |
 | `AG_SECURE_COOKIE` | 空 | 设为 `1` 时 Cookie 只走 HTTPS。放在 HTTPS 反向代理后面时打开 |
+| `AG_IDLE_TIMEOUT` | `12h` | 常驻会话没有任何浏览器查看超过这么久，网关断开 SSH（tmux 照常运行）。格式如 `30m`、`12h` |
 
 ## 安全说明
 
@@ -80,6 +83,7 @@ internal/vault/     凭据加密（AES-256-GCM）
 internal/auth/      密码哈希（argon2id）、登录限速
 internal/store/     SQLite 数据访问
 internal/sshx/      SSH 连接、主机指纹、tmux 命令
+internal/term/      网关常驻会话：环形缓冲、订阅者、尺寸归属、会话管理器
 internal/server/    HTTP 路由、登录、主机管理、终端 WebSocket
 web/src/            前端（TypeScript + xterm.js，无框架）
 scripts/            虚拟机环境安装脚本
@@ -89,7 +93,7 @@ deploy/             systemd 服务文件
 ## 路线图
 
 - [x] 第一阶段：Web 终端 + tmux 持久会话 + 断线重连
-- [ ] 网关常驻会话 + 输出环形缓冲 + 按偏移量续传（手机切后台回来不用重画）
+- [x] 第二阶段：网关常驻会话 + 输出环形缓冲 + 按偏移量续传 + 多窗口尺寸归属（手机切后台回来不用重画）
 - [ ] 手机体验：可自定义按键栏、输入框（composer）、PWA
 - [ ] "Agent 在等你"检测与推送通知
 - [ ] 读取 Agent 会话日志，渲染成结构化对话

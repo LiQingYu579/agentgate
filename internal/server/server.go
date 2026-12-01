@@ -20,6 +20,7 @@ import (
 
 	"github.com/LiQingYu579/agentgate/internal/auth"
 	"github.com/LiQingYu579/agentgate/internal/store"
+	"github.com/LiQingYu579/agentgate/internal/term"
 	"github.com/LiQingYu579/agentgate/internal/vault"
 )
 
@@ -39,7 +40,10 @@ type Config struct {
 	Static fs.FS
 	// SecureCookie 为 true 时 Cookie 只走 HTTPS。放在 HTTPS 反向代理后面时打开。
 	SecureCookie bool
-	Logger       *log.Logger
+	// IdleTimeout：常驻会话没有任何浏览器查看超过这么久，网关就断开 SSH（tmux 照常运行）。
+	// 0 表示用默认值 12 小时。
+	IdleTimeout time.Duration
+	Logger      *log.Logger
 }
 
 type Server struct {
@@ -48,6 +52,7 @@ type Server struct {
 	vault   *vault.Vault
 	limiter *auth.Limiter
 	log     *log.Logger
+	terms   *term.Manager
 
 	setupMu    sync.Mutex
 	setupToken string // 首次启动时的一次性令牌；创建管理员后清空
@@ -58,14 +63,22 @@ func New(cfg Config) *Server {
 	if lg == nil {
 		lg = log.Default()
 	}
+	idle := cfg.IdleTimeout
+	if idle <= 0 {
+		idle = 12 * time.Hour
+	}
 	return &Server{
 		cfg:     cfg,
 		store:   cfg.Store,
 		vault:   cfg.Vault,
 		limiter: auth.NewLimiter(5, 15*time.Minute), // 15 分钟内最多失败 5 次
 		log:     lg,
+		terms:   term.NewManager(idle),
 	}
 }
+
+// Shutdown 在网关停止前调用：关闭所有常驻会话，通知浏览器稍后重连。
+func (s *Server) Shutdown() { s.terms.Shutdown() }
 
 // NewSetupToken 生成首次启动用的一次性令牌，只打印在服务器日志里。
 // 这样只有能看到服务器日志的人（也就是你）才能创建第一个管理员。

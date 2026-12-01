@@ -59,6 +59,8 @@ say "启动 SSH 服务（agentgate 通过 SSH 连主机，包括连本机）"
 $SUDO systemctl enable --now "$SSH_UNIT" 2>/dev/null || $SUDO systemctl enable --now sshd || true
 
 # ---------- 2. Go ----------
+# 之前装过但还没加进 PATH 的 Go 也要认出来，否则会重复下载
+export PATH="/usr/local/go/bin:/usr/local/node/bin:$PATH"
 need_go=1
 if command -v go >/dev/null; then
   have=$(go env GOVERSION | sed 's/^go//')
@@ -76,8 +78,23 @@ print(rel["version"], f["sha256"])' "$GOARCH") || die "无法获取 Go 版本信
   read -r GOVER GOSHA <<<"$goinfo"
   say "下载 $GOVER（$GOARCH）"
   tmp=$(mktemp -d)
-  curl -fL --progress-bar -o "$tmp/go.tgz" "$GO_DL/$GOVER.linux-$GOARCH.tar.gz"
-  echo "$GOSHA  $tmp/go.tgz" | sha256sum -c - || die "Go 安装包校验失败"
+  # golang.google.cn 和 go.dev 都会跳转到 dl.google.com，国内常常连不上，
+  # 所以国内模式优先从阿里云、中科大的 Go 镜像下载，最后才试官方地址。
+  if [ "$MIRROR" = "cn" ]; then
+    GO_SRCS="https://mirrors.aliyun.com/golang https://mirrors.ustc.edu.cn/golang $GO_DL"
+  else
+    GO_SRCS="$GO_DL"
+  fi
+  got=0
+  for src in $GO_SRCS; do
+    echo "尝试 $src"
+    if curl -fL --connect-timeout 15 --progress-bar -o "$tmp/go.tgz" "$src/$GOVER.linux-$GOARCH.tar.gz" \
+       && echo "$GOSHA  $tmp/go.tgz" | sha256sum -c --quiet -; then
+      got=1; break
+    fi
+    echo "这个地址不行，换下一个"
+  done
+  [ $got -eq 1 ] || die "所有地址都下载失败。镜像可能还没同步 $GOVER，可以稍后再试"
   $SUDO rm -rf /usr/local/go
   $SUDO tar -C /usr/local -xzf "$tmp/go.tgz"
   rm -rf "$tmp"

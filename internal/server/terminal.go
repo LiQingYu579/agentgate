@@ -2,12 +2,12 @@ package server
 
 import (
 	"context"
+	"encoding/binary"
 	"encoding/json"
 	"errors"
-	"io"
 	"net/http"
+	"regexp"
 	"strconv"
-	"sync"
 	"time"
 
 	"github.com/coder/websocket"
@@ -15,31 +15,49 @@ import (
 
 	"github.com/LiQingYu579/agentgate/internal/sshx"
 	"github.com/LiQingYu579/agentgate/internal/store"
+	"github.com/LiQingYu579/agentgate/internal/term"
 )
 
-// 终端 WebSocket 协议（第一阶段，尽量简单）：
+// 终端 WebSocket 协议（第二阶段）。
 //
-//	二进制帧：原始字节。浏览器 → 网关是键盘输入，网关 → 浏览器是终端输出。
-//	文本帧：JSON 控制消息，字段 t 表示类型。
-//	  浏览器 → 网关：{"t":"resize","cols":120,"rows":40}  {"t":"ping","ts":...}
-//	  网关 → 浏览器：{"t":"ready"}  {"t":"pong","ts":...}
-//	                 {"t":"exit","code":0}  {"t":"error","message":"..."}
+// 浏览器连接时在 URL 里带上：session（tmux 会话名）、cols/rows、viewer（窗口 id），
+// 以及上次连接时收到的 sid 和 offset（第一次打开没有）。
 //
-// 持久性靠目标主机上的 tmux：浏览器断开时网关关掉这条 SSH 连接，但 tmux 会话
-// 和里面的 Claude Code 继续在主机上跑；浏览器重连时用 tmux new-session -A 接回去。
+// 网关 → 浏览器：
+//
+//	{"t":"hello","sid":"...","offset":N,"reset":true}  接下来的输出从偏移 N 开始；reset 表示先清屏
+//	二进制帧：前 8 字节是这段输出的绝对偏移（大端），后面是原始终端输出
+//	{"t":"live"}                     补发结束，之后都是实时输出
+//	{"t":"size","cols":..,"rows":..,"own":true}  当前终端尺寸，以及是否由这个窗口说了算
+//	{"t":"state","state":"exited|lost|closed","code":0,"reason":"..."}  会话结束
+//	{"t":"pong","ts":...}  {"t":"error","message":"..."}
+//
+// 浏览器 → 网关：
+//
+//	二进制帧：键盘输入
+//	{"t":"resize","cols":..,"rows":..,"take":true}  {"t":"ping","ts":...}
 type ctlMsg struct {
 	T       string `json:"t"`
+	SID     string `json:"sid,omitempty"`
+	Offset  uint64 `json:"offset"`
+	Reset   bool   `json:"reset,omitempty"`
 	Cols    int    `json:"cols,omitempty"`
 	Rows    int    `json:"rows,omitempty"`
+	Own     bool   `json:"own,omitempty"`
+	Take    bool   `json:"take,omitempty"`
 	TS      int64  `json:"ts,omitempty"`
-	Code    *int   `json:"code,omitempty"`
+	State   string `json:"state,omitempty"`
+	Code    int    `json:"code"`
+	Reason  string `json:"reason,omitempty"`
 	Message string `json:"message,omitempty"`
 }
 
 const (
 	maxCols, maxRows = 500, 200
-	readChunk        = 32 << 10
+	frameMax         = 256 << 10 // 补发时每帧最多 256 KiB
 )
+
+var viewerRe = regexp.MustCompile(`^[A-Za-z0-9]{1,40}$`)
 
 func clampSize(v, lo, hi, def int) int {
 	if v == 0 {
@@ -62,12 +80,18 @@ func (s *Server) handleTerminal(w http.ResponseWriter, r *http.Request, u *store
 	cols, _ := strconv.Atoi(q.Get("cols"))
 	rows, _ := strconv.Atoi(q.Get("rows"))
 	cols, rows = clampSize(cols, 20, maxCols, 80), clampSize(rows, 5, maxRows, 24)
+	viewer := q.Get("viewer")
+	if !viewerRe.MatchString(viewer) {
+		viewer = randomToken(12)
+	}
+	sid := q.Get("sid")
+	offset, err := strconv.ParseUint(q.Get("offset"), 10, 64)
+	hasOffset := err == nil && sid != ""
 
-	// Accept 默认会检查 Origin 头必须和 Host 一致：别的网站的页面
-	// 不能借用户的 Cookie 偷偷连上终端（跨站 WebSocket 劫持）。
+	// Accept 默认检查 Origin 必须和 Host 一致，防止别的网站借你的 Cookie 连上终端。
 	c, err := websocket.Accept(w, r, nil)
 	if err != nil {
-		return // Accept 已经写好了错误响应
+		return
 	}
 	defer c.CloseNow()
 	c.SetReadLimit(1 << 20)
@@ -80,83 +104,73 @@ func (s *Server) handleTerminal(w http.ResponseWriter, r *http.Request, u *store
 		c.Close(websocket.StatusNormalClosure, "")
 	}
 
-	client, err := s.connectHost(ctx, u, h)
+	opened, err := s.terms.Open(ctx, term.OpenRequest{
+		Owner: u.ID, HostID: h.ID, Name: name, Cols: cols, Rows: rows,
+		Viewer: viewer, SID: sid, Offset: offset, HasOffset: hasOffset,
+		Start: func(ctx context.Context, cols, rows int) (*term.Remote, error) {
+			return s.startRemote(ctx, u, h, name, cols, rows)
+		},
+	})
 	if err != nil {
-		_, msg := describeConnErr(err)
-		fail(msg)
+		switch {
+		case errors.Is(err, term.ErrShuttingDown):
+			// 网关正在重启：不是致命错误，让浏览器稍后重连
+			sendCtl(ctx, c, ctlMsg{T: "state", State: term.StateClosed, Reason: err.Error()})
+			c.Close(websocket.StatusTryAgainLater, "")
+		case errors.Is(err, term.ErrTooMany), errors.Is(err, term.ErrTooManyViewers):
+			fail(err.Error())
+		default:
+			_, msg := describeConnErr(err)
+			fail(msg)
+		}
 		return
 	}
-	defer client.Close()
+	sess, sub := opened.Session, opened.Sub
+	defer sess.Detach(sub)
+	s.log.Printf("用户 %q 打开终端：主机 %q，tmux 会话 %q（%s）", u.Username, h.Name, name, map[bool]string{true: "整屏", false: "续传"}[opened.Reset])
 
-	sess, err := client.NewSession()
-	if err != nil {
-		fail("主机拒绝打开新会话")
+	// 1. 告诉浏览器从哪开始、要不要清屏；2. 补发缺的输出；3. 宣布进入实时模式。
+	if !sendCtl(ctx, c, ctlMsg{T: "hello", SID: sess.ID, Offset: opened.Start, Reset: opened.Reset}) {
 		return
 	}
-	defer sess.Close()
+	at, backlog := opened.Start, opened.Backlog
+	for len(backlog) > 0 {
+		n := min(len(backlog), frameMax)
+		if writeChunk(ctx, c, at, backlog[:n]) != nil {
+			return
+		}
+		at += uint64(n)
+		backlog = backlog[n:]
+	}
+	if !sendCtl(ctx, c, ctlMsg{T: "live"}) {
+		return
+	}
 
-	modes := ssh.TerminalModes{ssh.ECHO: 1, ssh.TTY_OP_ISPEED: 115200, ssh.TTY_OP_OSPEED: 115200}
-	_ = sess.Setenv("COLORTERM", "truecolor") // 很多服务器不允许设置环境变量，失败无所谓
-	if err := sess.RequestPty("xterm-256color", rows, cols, modes); err != nil {
-		fail("主机无法分配终端（PTY）")
-		return
-	}
-	stdin, err1 := sess.StdinPipe()
-	stdout, err2 := sess.StdoutPipe()
-	stderr, err3 := sess.StderrPipe()
-	if err := errors.Join(err1, err2, err3); err != nil {
-		fail("无法建立终端管道")
-		return
-	}
-	if err := sess.Start(sshx.AttachCommand(name)); err != nil {
-		fail("无法在主机上启动 tmux")
-		return
-	}
-	s.log.Printf("用户 %q 打开终端：主机 %q，tmux 会话 %q", u.Username, h.Name, name)
-	sendCtl(ctx, c, ctlMsg{T: "ready"})
-
-	// 输出方向：SSH → 浏览器。stdout 和 stderr 各一个 goroutine。
-	var pumps sync.WaitGroup
-	pump := func(rd io.Reader) {
-		defer pumps.Done()
-		buf := make([]byte, readChunk)
+	// 输出方向：会话 → 浏览器。
+	go func() {
+		defer cancel()
 		for {
-			n, err := rd.Read(buf)
-			if n > 0 {
-				// 浏览器太慢写不进去时，Write 会阻塞，这里也就不再读 SSH，
-				// SSH 的流量控制会让远端程序慢下来：这就是"反压"。
-				if werr := c.Write(ctx, websocket.MessageBinary, buf[:n]); werr != nil {
-					cancel()
+			select {
+			case ch := <-sub.C:
+				if writeChunk(ctx, c, ch.Offset, ch.Data) != nil {
 					return
 				}
-			}
-			if err != nil {
+			case n := <-sub.Size:
+				sendCtl(ctx, c, ctlMsg{T: "size", Cols: n.Cols, Rows: n.Rows, Own: n.Own})
+			case ev := <-sub.Events:
+				drainAndEnd(ctx, c, sub, &ev)
+				return
+			case <-sub.Done():
+				drainAndEnd(ctx, c, sub, nil)
+				return
+			case <-ctx.Done():
 				return
 			}
 		}
-	}
-	pumps.Add(2)
-	go pump(stdout)
-	go pump(stderr)
-
-	// 远端程序结束（tmux 被 detach 或退出）：把剩余输出发完，告诉浏览器，然后关闭。
-	go func() {
-		err := sess.Wait()
-		pumps.Wait()
-		code := 0
-		var ee *ssh.ExitError
-		if errors.As(err, &ee) {
-			code = ee.ExitStatus()
-		} else if err != nil {
-			code = -1
-		}
-		sendCtl(ctx, c, ctlMsg{T: "exit", Code: &code})
-		c.Close(websocket.StatusNormalClosure, "")
-		cancel()
 	}()
 
-	// 输入方向：浏览器 → SSH。这个循环结束，就意味着浏览器断开了，
-	// 函数返回时的 defer 会依次关掉 SSH 会话和连接；tmux 在主机上继续运行。
+	// 输入方向：浏览器 → 会话。这个循环结束就表示浏览器断开了，defer 会退订；
+	// 会话本身和 SSH 连接留在网关里，等浏览器回来。
 	for {
 		typ, data, err := c.Read(ctx)
 		if err != nil {
@@ -164,7 +178,10 @@ func (s *Server) handleTerminal(w http.ResponseWriter, r *http.Request, u *store
 		}
 		switch typ {
 		case websocket.MessageBinary:
-			if _, err := stdin.Write(data); err != nil {
+			if err := sess.Write(ctx, data); err != nil {
+				if errors.Is(err, term.ErrInputBusy) {
+					fail("主机 10 秒没有读取输入，连接已断开，请重试")
+				}
 				return
 			}
 		case websocket.MessageText:
@@ -174,9 +191,7 @@ func (s *Server) handleTerminal(w http.ResponseWriter, r *http.Request, u *store
 			}
 			switch m.T {
 			case "resize":
-				if m.Cols >= 2 && m.Rows >= 1 && m.Cols <= maxCols && m.Rows <= maxRows {
-					_ = sess.WindowChange(m.Rows, m.Cols)
-				}
+				sess.Resize(sub, m.Cols, m.Rows, m.Take)
 			case "ping":
 				sendCtl(ctx, c, ctlMsg{T: "pong", TS: m.TS})
 			}
@@ -184,9 +199,103 @@ func (s *Server) handleTerminal(w http.ResponseWriter, r *http.Request, u *store
 	}
 }
 
-func sendCtl(ctx context.Context, c *websocket.Conn, m ctlMsg) {
+// drainAndEnd：订阅结束时，先把已经排队的输出发完，再告诉浏览器为什么结束。
+// ev 为 nil 且没有排队的结束事件，说明是网关主动断开了这个窗口（它太慢），
+// 浏览器会按偏移量重连，补上缺的部分。
+func drainAndEnd(ctx context.Context, c *websocket.Conn, sub *term.Sub, ev *term.Event) {
+	for {
+		select {
+		case ch := <-sub.C:
+			if writeChunk(ctx, c, ch.Offset, ch.Data) != nil {
+				return
+			}
+			continue
+		default:
+		}
+		break
+	}
+	if ev == nil {
+		select {
+		case e := <-sub.Events:
+			ev = &e
+		default:
+		}
+	}
+	if ev != nil {
+		sendCtl(ctx, c, ctlMsg{T: "state", State: ev.State, Code: ev.Code, Reason: ev.Reason})
+		c.Close(websocket.StatusNormalClosure, "")
+		return
+	}
+	c.Close(websocket.StatusTryAgainLater, "too slow")
+}
+
+// writeChunk 发送一段输出。浏览器卡住不收时最多等 10 秒，避免这个 goroutine 永远挂着。
+func writeChunk(ctx context.Context, c *websocket.Conn, offset uint64, data []byte) error {
+	buf := make([]byte, 8+len(data))
+	binary.BigEndian.PutUint64(buf, offset)
+	copy(buf[8:], data)
+	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
+	defer cancel()
+	return c.Write(ctx, websocket.MessageBinary, buf)
+}
+
+func sendCtl(ctx context.Context, c *websocket.Conn, m ctlMsg) bool {
 	b, _ := json.Marshal(m)
 	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
 	defer cancel()
-	_ = c.Write(ctx, websocket.MessageText, b)
+	return c.Write(ctx, websocket.MessageText, b) == nil
+}
+
+// startRemote 连接主机、申请伪终端、在里面 attach tmux。会话的 SSH 连接由网关长期持有，
+// 所以这里不使用请求的 ctx 控制连接寿命，只用它控制"连接建立"这一步。
+func (s *Server) startRemote(ctx context.Context, u *store.User, h *store.Host, name string, cols, rows int) (*term.Remote, error) {
+	client, err := s.connectHost(ctx, u, h)
+	if err != nil {
+		return nil, err
+	}
+	sess, err := client.NewSession()
+	if err != nil {
+		client.Close()
+		return nil, err
+	}
+	fail := func(e error) (*term.Remote, error) {
+		sess.Close()
+		client.Close()
+		return nil, e
+	}
+	modes := ssh.TerminalModes{ssh.ECHO: 1, ssh.TTY_OP_ISPEED: 115200, ssh.TTY_OP_OSPEED: 115200}
+	_ = sess.Setenv("COLORTERM", "truecolor") // 很多服务器不允许设置环境变量，失败无所谓
+	if err := sess.RequestPty("xterm-256color", rows, cols, modes); err != nil {
+		return fail(errors.New("主机无法分配终端（PTY）"))
+	}
+	stdin, err1 := sess.StdinPipe()
+	stdout, err2 := sess.StdoutPipe()
+	stderr, err3 := sess.StderrPipe()
+	if err := errors.Join(err1, err2, err3); err != nil {
+		return fail(err)
+	}
+	if err := sess.Start(sshx.AttachCommand(name)); err != nil {
+		return fail(err)
+	}
+	return &term.Remote{
+		Stdin:  stdin,
+		Stdout: stdout,
+		Stderr: stderr,
+		Resize: func(c, r int) error { return sess.WindowChange(r, c) },
+		Wait: func() (int, bool) {
+			err := sess.Wait()
+			var ee *ssh.ExitError
+			switch {
+			case err == nil:
+				return 0, true
+			case errors.As(err, &ee):
+				return ee.ExitStatus(), true
+			}
+			return -1, false // 连接断了，没有拿到退出码
+		},
+		Close: func() {
+			sess.Close()
+			client.Close()
+		},
+	}, nil
 }

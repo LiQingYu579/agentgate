@@ -1,0 +1,41 @@
+# 每次 push 或提 PR，GitHub 都会在自己的服务器上自动编译和测试。
+# 结果在仓库页面的 Actions 标签里能看到；README 顶部的徽章也会显示通过/失败。
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  go:
+    name: Go 编译与测试
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+      - name: go vet
+        run: go vet ./...
+      - name: go test（带竞态检测）
+        # -race 能发现多个 goroutine 同时读写同一数据的问题，对 term 包特别重要
+        run: go test -race -count=1 ./...
+
+  web:
+    name: 前端类型检查与打包
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: web
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: 安装依赖
+        run: if [ -f package-lock.json ]; then npm ci; else npm install; fi
+      - run: npm run build

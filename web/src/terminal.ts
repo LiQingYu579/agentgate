@@ -45,21 +45,64 @@ export function terminalView(hostId: number, hostName: string, session: string, 
   const fit = new FitAddon()
   term.loadAddon(fit)
 
+  // 尺寸归属：手机和电脑同时开着同一个会话时，终端只能有一个尺寸。
+  // own=true 表示由这个窗口说了算，窗口变大变小时终端跟着变；
+  // own=false 时这个窗口只是跟随别人的尺寸显示，按任意键就把控制权拿过来。
+  let own = true
+  let applyingRemote = false
+  const sizeHint = h('span', { class: 'size-hint', hidden: true }, '尺寸由另一个窗口控制，按任意键接管')
+
+  const refit = () => {
+    if (!own) return
+    try {
+      fit.fit()
+    } catch {
+      /* 页面已离开 */
+    }
+  }
+
   const conn = new TermConnection(hostId, session, () => ({ cols: term.cols, rows: term.rows }), {
+    onReset: () => term.reset(), // 网关要发一份完整的屏幕，先清掉旧内容
     onData: (d) => term.write(d),
-    onReady: () => term.reset(), // tmux 接上后会重画整个屏幕，先清掉旧内容
     onStatus: (s, detail) => {
       statusEl.textContent = detail ? `${STATUS_TEXT[s]}：${detail}` : STATUS_TEXT[s]
       statusEl.dataset.state = s
       retryBtn.hidden = !(s === 'error' || s === 'ended')
     },
+    onSize: (cols, rows, isOwn) => {
+      own = isOwn
+      sizeHint.hidden = isOwn
+      if (isOwn) return refit()
+      if (term.cols !== cols || term.rows !== rows) {
+        applyingRemote = true
+        term.resize(cols, rows)
+        applyingRemote = false
+      }
+    },
     onLatency: (ms) => (latencyEl.textContent = `${ms} ms`),
   })
 
+  // 在这个窗口里动手了：如果尺寸不归我管，按我的窗口大小接管。
+  const takeOver = () => {
+    if (own) return
+    own = true
+    sizeHint.hidden = true
+    const d = fit.proposeDimensions()
+    if (d) conn.resize(d.cols, d.rows, true)
+  }
+
   // 键盘输入 → 网关。onBinary 是某些鼠标上报模式下 xterm 产生的原始字节。
-  term.onData((d) => conn.send(d))
-  term.onBinary((d) => conn.send(Uint8Array.from(d, (c) => c.charCodeAt(0) & 0xff)))
-  term.onResize(({ cols, rows }) => conn.resize(cols, rows))
+  term.onData((d) => {
+    takeOver()
+    conn.send(d)
+  })
+  term.onBinary((d) => {
+    takeOver()
+    conn.send(Uint8Array.from(d, (c) => c.charCodeAt(0) & 0xff))
+  })
+  term.onResize(({ cols, rows }) => {
+    if (!applyingRemote) conn.resize(cols, rows)
+  })
 
   retryBtn.addEventListener('click', () => conn.retry())
 
@@ -73,6 +116,7 @@ export function terminalView(hostId: number, hostName: string, session: string, 
           // pointerdown + preventDefault：点按键时不让终端失去焦点，软键盘不会收起
           onpointerdown: (e: PointerEvent) => {
             e.preventDefault()
+            takeOver()
             conn.send(k.seq(term.modes.applicationCursorKeysMode))
           },
         },
@@ -89,6 +133,7 @@ export function terminalView(hostId: number, hostName: string, session: string, 
       { class: 'term-bar' },
       h('button', { class: 'small', onclick: onBack }, '← 返回'),
       h('span', { class: 'title' }, `${hostName} · ${session}`),
+      sizeHint,
       statusEl,
       latencyEl,
       retryBtn,
@@ -101,16 +146,10 @@ export function terminalView(hostId: number, hostName: string, session: string, 
   let ro: ResizeObserver | undefined
   requestAnimationFrame(() => {
     term.open(termEl)
-    fit.fit()
+    refit()
     term.focus()
-    // 窗口大小变化（旋转手机、弹出软键盘）时重新计算行列数
-    ro = new ResizeObserver(() => {
-      try {
-        fit.fit()
-      } catch {
-        /* 页面已离开 */
-      }
-    })
+    // 窗口大小变化（旋转手机、弹出软键盘）时重新计算行列数（只在尺寸归我管时）
+    ro = new ResizeObserver(refit)
     ro.observe(termEl)
   })
 

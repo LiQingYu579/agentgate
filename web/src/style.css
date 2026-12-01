@@ -205,6 +205,13 @@ button.danger {
 .latency {
   color: #888;
 }
+.size-hint {
+  color: #8ab4f8;
+  font-size: 0.8rem;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
 .term {
   flex: 1;
   min-height: 0;

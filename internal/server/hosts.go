@@ -115,6 +115,7 @@ func (s *Server) handleDeleteHost(w http.ResponseWriter, r *http.Request, u *sto
 		s.internalError(w, err)
 		return
 	}
+	s.terms.CloseHost(u.ID, id, "主机已删除")
 	writeJSON(w, http.StatusOK, map[string]any{})
 }
 

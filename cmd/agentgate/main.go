@@ -74,11 +74,21 @@ func run() error {
 	}
 	defer st.Close()
 
+	idle := 12 * time.Hour
+	if s := os.Getenv("AG_IDLE_TIMEOUT"); s != "" {
+		d, err := time.ParseDuration(s)
+		if err != nil || d < time.Minute {
+			return fmt.Errorf("AG_IDLE_TIMEOUT 格式不对（例如 30m、12h），且不能小于 1m: %q", s)
+		}
+		idle = d
+	}
+
 	srv := server.New(server.Config{
 		Store:        st,
 		Vault:        v,
 		Static:       web.Dist(),
 		SecureCookie: os.Getenv("AG_SECURE_COOKIE") == "1",
+		IdleTimeout:  idle,
 	})
 
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
@@ -109,9 +119,9 @@ func run() error {
 	case <-ctx.Done():
 	}
 	log.Printf("正在停止……（tmux 里的程序不受影响）")
+	// 先关常驻会话：浏览器会收到"网关正在重启"，然后自动重连。
+	srv.Shutdown()
 	shutdownCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
-	// 注意：Shutdown 不会等 WebSocket 这种被接管的连接，它们会随进程退出断开，
-	// 浏览器会自动重连，tmux 会话保留。
 	return hs.Shutdown(shutdownCtx)
 }
