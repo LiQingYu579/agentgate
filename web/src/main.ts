@@ -6,6 +6,7 @@ import './style.css'
 import { api, ApiError, type Host, type User } from './api'
 import { h, mount, timeAgo } from './dom'
 import { terminalView } from './terminal'
+import { clearComposerDrafts } from './composer'
 
 const app = document.getElementById('app')!
 let me: User | null = null
@@ -152,6 +153,7 @@ async function hostsView() {
             class: 'small secondary',
             onclick: async () => {
               await api.logout().catch(() => {})
+              clearComposerDrafts()
               me = null
               go('#/login')
             },

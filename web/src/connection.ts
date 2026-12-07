@@ -18,6 +18,8 @@ export interface Handlers {
 
 const PING_EVERY = 20_000
 const PONG_TIMEOUT = 8_000
+// SSH 拨号允许 15 秒。给网关留时间返回具体失败原因，再兜底重连。
+const HELLO_TIMEOUT = 25_000
 
 function randomId(): string {
   return Array.from(crypto.getRandomValues(new Uint8Array(12)), (b) => (b % 36).toString(36)).join('')
@@ -30,11 +32,9 @@ export class TermConnection {
   private timer: number | undefined
   private pingTimer: number | undefined
   private pongDeadline: number | undefined
-  // 新连接 10 秒内没收到 hello 就放弃重来。浏览器切到后台再回来时，
-  // 新建的 WebSocket 有时会卡在"连接中"，既不成功也不报错，没有这个超时就会一直显示"重连中"。
   private helloDeadline: number | undefined
   private stopped = false
-  private ready = false // 收到 hello 之后才能发输入
+  private ready = false // 补完终端输出、收到 live 后才能发输入
   private everOpen = false
   private sid: string | null = null
   private offset: number | null = null
@@ -65,9 +65,14 @@ export class TermConnection {
 
   // 键盘输入：以二进制帧发送。断线期间的输入直接丢弃：重连后屏幕可能已经变了，
   // 盲目补发可能把命令打到不该去的地方。
+  canSend() {
+    return this.ready && this.status === 'open' && this.ws?.readyState === WebSocket.OPEN
+  }
+
   send(data: string | Uint8Array) {
-    if (!this.ready || this.ws?.readyState !== WebSocket.OPEN) return false
-    this.ws.send(typeof data === 'string' ? new TextEncoder().encode(data) : data)
+    const ws = this.ws
+    if (!ws || !this.canSend()) return false
+    ws.send(typeof data === 'string' ? new TextEncoder().encode(data) : data)
     return true
   }
 
@@ -123,7 +128,7 @@ export class TermConnection {
     ws.binaryType = 'arraybuffer'
     this.ws = ws
     this.setStatus(this.everOpen ? 'reconnecting' : 'connecting')
-    this.helloDeadline = window.setTimeout(() => this.giveUp(gen), 10_000)
+    this.helloDeadline = window.setTimeout(() => this.giveUp(gen), HELLO_TIMEOUT)
 
     ws.onmessage = (e) => {
       if (gen !== this.gen) return
@@ -132,27 +137,29 @@ export class TermConnection {
       switch (m.t) {
         case 'hello': {
           // reset：网关让我们清屏重来；否则接下来的数据正好接在已有内容后面
-          clearTimeout(this.helloDeadline)
           if (m.reset || this.offset === null) this.h.onReset()
           this.sid = m.sid
           this.offset = m.offset
+          break
+        }
+        case 'live': {
+          clearTimeout(this.helloDeadline)
           this.ready = true
           this.attempt = 0
           // 第一次打开时接管尺寸；重连时只是报告一下（如果本来就归我管，网关会继续听我的）
           const s = this.size()
           this.resize(s.cols, s.rows, !this.everOpen)
           this.everOpen = true
-          break
-        }
-        case 'live':
           this.setStatus('open')
           this.startPing(ws, gen)
           break
+        }
         case 'size':
           this.h.onSize?.(m.cols, m.rows, !!m.own)
           break
         case 'pong':
           clearTimeout(this.pongDeadline)
+          if (this.ready && this.status === 'offline' && navigator.onLine) this.setStatus('open')
           this.h.onLatency?.(Math.max(0, Date.now() - m.ts))
           break
         case 'state':
@@ -180,6 +187,8 @@ export class TermConnection {
       this.ws = null
       this.ready = false
       clearInterval(this.pingTimer)
+      clearTimeout(this.pongDeadline)
+      clearTimeout(this.helloDeadline)
       if (this.stopped) return
       if (ev.code === 1006 && !this.everOpen) void this.checkLogin()
       this.scheduleReconnect()
@@ -261,6 +270,8 @@ export class TermConnection {
     if (this.stopped) return
     const ws = this.ws
     if (ws?.readyState === WebSocket.OPEN) {
+      // SSH / 历史补传还没完成时，网关还没开始读 ping。
+      if (!this.ready) return
       ws.send(JSON.stringify({ t: 'ping', ts: Date.now() }))
       const gen = this.gen
       clearTimeout(this.pongDeadline)

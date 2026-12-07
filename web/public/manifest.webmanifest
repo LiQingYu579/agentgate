@@ -1,0 +1,15 @@
+{
+  "id": "/",
+  "name": "AgentGate",
+  "short_name": "AgentGate",
+  "lang": "zh-CN",
+  "start_url": "/",
+  "scope": "/",
+  "display": "standalone",
+  "theme_color": "#1e1e1e",
+  "background_color": "#1e1e1e",
+  "icons": [
+    { "src": "/icons/agentgate-192.png", "sizes": "192x192", "type": "image/png" },
+    { "src": "/icons/agentgate-512.png", "sizes": "512x512", "type": "image/png" }
+  ]
+}

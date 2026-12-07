@@ -29,6 +29,10 @@ func (s *Server) staticHandler() http.Handler {
 					// Vite 生成的文件名带内容哈希，内容变了名字就变，可以长期缓存。
 					w.Header().Set("Cache-Control", "public, max-age=31536000, immutable")
 				}
+				if p == "manifest.webmanifest" {
+					w.Header().Set("Content-Type", "application/manifest+json")
+					w.Header().Set("Cache-Control", "no-cache")
+				}
 				files.ServeHTTP(w, r)
 				return
 			}

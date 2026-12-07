@@ -169,6 +169,18 @@ button.danger {
   /* iPhone 刘海和底部横条留出空间 */
   padding: env(safe-area-inset-top) env(safe-area-inset-right) env(safe-area-inset-bottom) env(safe-area-inset-left);
 }
+.terminal-tools {
+  display: flex;
+  gap: 0.5rem;
+  padding: 0.3rem 0.5rem;
+  border-top: 1px solid #333;
+}
+.terminal-tools button {
+  min-height: 44px;
+  padding: 0.3rem 0.9rem;
+  background: #333;
+  color: #eee;
+}
 .term-bar {
   display: flex;
   align-items: center;
@@ -229,16 +241,85 @@ button.danger {
 .keybar button {
   flex: 0 0 auto;
   min-width: 44px;
-  min-height: 36px;
+  min-height: 44px;
   padding: 0 0.6rem;
   background: #333;
   color: #eee;
   font-size: 0.85rem;
-  touch-action: manipulation;
+  touch-action: pan-x;
 }
-/* 大屏幕有实体键盘，按键栏收起来 */
-@media (pointer: fine) and (min-width: 900px) {
-  .keybar {
+.terminal-dialog {
+  width: min(36rem, calc(100% - 1.5rem));
+  max-height: calc(100dvh - 1.5rem);
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  background: var(--card);
+  color: var(--text);
+  padding: 0;
+}
+.terminal-dialog::backdrop {
+  background: rgb(0 0 0 / 55%);
+}
+.terminal-dialog-body {
+  display: grid;
+  gap: 0.75rem;
+  padding: 1rem;
+}
+.terminal-dialog-body h2 {
+  margin: 0;
+}
+.terminal-dialog textarea {
+  display: block;
+  width: 100%;
+  min-height: 5rem;
+  max-height: 45dvh;
+  resize: vertical;
+  font: inherit;
+  font-size: 16px;
+}
+.terminal-dialog [role='status']:empty {
+  display: none;
+}
+.terminal-dialog-actions {
+  display: flex;
+  justify-content: flex-end;
+  flex-wrap: wrap;
+  gap: 0.45rem;
+}
+.terminal-dialog-actions button {
+  min-height: 44px;
+  padding-inline: 0.75rem;
+}
+.terminal-dialog-actions button:disabled {
+  opacity: 0.55;
+  cursor: default;
+}
+.key-options {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(6.5rem, 1fr));
+  gap: 0.35rem;
+}
+.key-options label {
+  display: flex;
+  align-items: center;
+  gap: 0.45rem;
+  min-height: 44px;
+  padding: 0 0.45rem;
+  border: 1px solid var(--line);
+  border-radius: 7px;
+}
+.sr-only {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  padding: 0;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+}
+@media (max-width: 600px) {
+  .size-hint,
+  .latency {
     display: none;
   }
 }

@@ -9,16 +9,17 @@ import (
 	"net"
 	"strconv"
 	"testing"
+	"time"
 
 	"golang.org/x/crypto/ssh"
 )
 
 func TestQuoteShell(t *testing.T) {
 	cases := map[string]string{
-		"main":       `'main'`,
-		"it's":       `'it'\''s'`,
-		"$(rm -rf)":  `'$(rm -rf)'`,
-		"a b; c":     `'a b; c'`,
+		"main":      `'main'`,
+		"it's":      `'it'\''s'`,
+		"$(rm -rf)": `'$(rm -rf)'`,
+		"a b; c":    `'a b; c'`,
 	}
 	for in, want := range cases {
 		if got := QuoteShell(in); got != want {
@@ -154,6 +155,22 @@ func TestDialWrongPassword(t *testing.T) {
 	_, err := Dial(context.Background(), Target{Address: host, Port: port, User: "alice", Password: "nope"})
 	if !errors.Is(err, ErrAuthFailed) {
 		t.Fatalf("密码错误应该报 ErrAuthFailed，得到 %v", err)
+	}
+}
+
+func TestDialHandshakeDeadline(t *testing.T) {
+	listener, err := net.ListenTCP("tcp", &net.TCPAddr{IP: net.IPv4(127, 0, 0, 1)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer listener.Close()
+	// TCP 可以接通，测试服务保持安静，不发送 SSH 握手数据。
+	ctx, cancel := context.WithTimeout(context.Background(), 200*time.Millisecond)
+	defer cancel()
+	addr := listener.Addr().(*net.TCPAddr)
+	_, err = Dial(ctx, Target{Address: addr.IP.String(), Port: addr.Port, User: "alice", Password: "secret"})
+	if !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("SSH 握手应返回 deadline exceeded，得到 %v", err)
 	}
 }
 

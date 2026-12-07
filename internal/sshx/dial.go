@@ -100,9 +100,15 @@ func Dial(ctx context.Context, t Target) (*Result, error) {
 	// 握手期间如果 ctx 结束，直接关掉 socket，握手立刻失败返回。
 	stop := context.AfterFunc(ctx, func() { conn.Close() })
 	c, chans, reqs, err := ssh.NewClientConn(conn, addr, cfg)
-	if !stop() && err == nil { // ctx 已经结束，但握手恰好成功了：仍然放弃
-		c.Close()
-		return nil, ctx.Err()
+	stop()
+	if cause := ctx.Err(); cause != nil {
+		// 关闭 socket 会让 SSH 握手报连接关闭。保留超时或取消的真实原因。
+		if c != nil {
+			c.Close()
+		} else {
+			conn.Close()
+		}
+		return nil, cause
 	}
 	if err != nil {
 		conn.Close()

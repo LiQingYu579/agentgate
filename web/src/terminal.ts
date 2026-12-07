@@ -5,6 +5,8 @@ import { FitAddon } from '@xterm/addon-fit'
 import '@xterm/xterm/css/xterm.css'
 import { TermConnection, type Status } from './connection'
 import { h } from './dom'
+import { createComposer } from './composer'
+import { createKeybar } from './keybar'
 
 const STATUS_TEXT: Record<Status, string> = {
   connecting: '连接中…',
@@ -15,22 +17,8 @@ const STATUS_TEXT: Record<Status, string> = {
   error: '连接失败',
 }
 
-// 手机上没有 Esc、Tab、方向键，给一排最常用的按键。
-// 方向键要看终端当前是不是"应用光标模式"（vim、tmux 等会打开），发送的序列不同。
-const KEYS: { label: string; seq: (app: boolean) => string }[] = [
-  { label: 'Esc', seq: () => '\x1b' },
-  { label: 'Tab', seq: () => '\t' },
-  { label: '⇧Tab', seq: () => '\x1b[Z' },
-  { label: 'Ctrl-C', seq: () => '\x03' },
-  { label: '↑', seq: (a) => (a ? '\x1bOA' : '\x1b[A') },
-  { label: '↓', seq: (a) => (a ? '\x1bOB' : '\x1b[B') },
-  { label: '←', seq: (a) => (a ? '\x1bOD' : '\x1b[D') },
-  { label: '→', seq: (a) => (a ? '\x1bOC' : '\x1b[C') },
-  { label: 'Enter', seq: () => '\r' },
-]
-
 export function terminalView(hostId: number, hostName: string, session: string, onBack: () => void) {
-  const statusEl = h('span', { class: 'status' }, STATUS_TEXT.connecting)
+  const statusEl = h('span', { class: 'status', role: 'status' }, STATUS_TEXT.connecting)
   const latencyEl = h('span', { class: 'latency' })
   const retryBtn = h('button', { class: 'small', hidden: true }, '重试')
   const termEl = h('div', { class: 'term' })
@@ -61,6 +49,14 @@ export function terminalView(hostId: number, hostName: string, session: string, 
     }
   }
 
+  const send = (data: string | Uint8Array) => {
+    if (!conn.canSend()) return false
+    takeOver()
+    return conn.send(data)
+  }
+  const composer = createComposer(hostId, session, () => conn.canSend(), send)
+  const keys = createKeybar(() => term.modes.applicationCursorKeysMode, send)
+
   const conn = new TermConnection(hostId, session, () => ({ cols: term.cols, rows: term.rows }), {
     onReset: () => term.reset(), // 网关要发一份完整的屏幕，先清掉旧内容
     onData: (d) => term.write(d),
@@ -68,6 +64,8 @@ export function terminalView(hostId: number, hostName: string, session: string, 
       statusEl.textContent = detail ? `${STATUS_TEXT[s]}：${detail}` : STATUS_TEXT[s]
       statusEl.dataset.state = s
       retryBtn.hidden = !(s === 'error' || s === 'ended')
+      // TermConnection 在构造期间也会上报初始状态。
+      if (composer.dialog.open) composer.update()
     },
     onSize: (cols, rows, isOwn) => {
       own = isOwn
@@ -92,38 +90,15 @@ export function terminalView(hostId: number, hostName: string, session: string, 
   }
 
   // 键盘输入 → 网关。onBinary 是某些鼠标上报模式下 xterm 产生的原始字节。
-  term.onData((d) => {
-    takeOver()
-    conn.send(d)
-  })
+  term.onData(send)
   term.onBinary((d) => {
-    takeOver()
-    conn.send(Uint8Array.from(d, (c) => c.charCodeAt(0) & 0xff))
+    send(Uint8Array.from(d, (c) => c.charCodeAt(0) & 0xff))
   })
   term.onResize(({ cols, rows }) => {
     if (!applyingRemote) conn.resize(cols, rows)
   })
 
   retryBtn.addEventListener('click', () => conn.retry())
-
-  const keybar = h(
-    'div',
-    { class: 'keybar' },
-    ...KEYS.map((k) =>
-      h(
-        'button',
-        {
-          // pointerdown + preventDefault：点按键时不让终端失去焦点，软键盘不会收起
-          onpointerdown: (e: PointerEvent) => {
-            e.preventDefault()
-            takeOver()
-            conn.send(k.seq(term.modes.applicationCursorKeysMode))
-          },
-        },
-        k.label,
-      ),
-    ),
-  )
 
   const root = h(
     'div',
@@ -139,21 +114,28 @@ export function terminalView(hostId: number, hostName: string, session: string, 
       retryBtn,
     ),
     termEl,
-    keybar,
+    keys.keybar,
+    h('div', { class: 'terminal-tools' },
+      h('button', { type: 'button', onclick: composer.open }, '写提示词'),
+      h('button', { type: 'button', onclick: keys.open }, '按键设置'),
+    ),
+    composer.dialog,
+    keys.dialog,
   )
 
   // 元素挂到页面上之后才能测量大小，所以在下一帧打开终端
   let ro: ResizeObserver | undefined
-  requestAnimationFrame(() => {
+  const frame = requestAnimationFrame(() => {
     term.open(termEl)
     refit()
-    term.focus()
+    if (!matchMedia('(pointer: coarse)').matches) term.focus()
     // 窗口大小变化（旋转手机、弹出软键盘）时重新计算行列数（只在尺寸归我管时）
     ro = new ResizeObserver(refit)
     ro.observe(termEl)
   })
 
   const dispose = () => {
+    cancelAnimationFrame(frame)
     ro?.disconnect()
     conn.dispose()
     term.dispose()

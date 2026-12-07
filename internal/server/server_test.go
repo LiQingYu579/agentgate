@@ -35,7 +35,10 @@ func newEnv(t *testing.T) *testEnv {
 	ks, _ := vault.GenerateKey()
 	k, _ := vault.ParseKey(ks)
 	v, _ := vault.New(k)
-	static := fstest.MapFS{"index.html": {Data: []byte("<html>app</html>")}}
+	static := fstest.MapFS{
+		"index.html":           {Data: []byte("<html>app</html>")},
+		"manifest.webmanifest": {Data: []byte(`{"name":"AgentGate"}`)},
+	}
 	srv := New(Config{Store: st, Vault: v, Static: static, Logger: log.New(io.Discard, "", 0)})
 	t.Cleanup(srv.Shutdown)
 	ts := httptest.NewServer(srv.Handler())
@@ -182,5 +185,17 @@ func TestStaticFallbackAndHeaders(t *testing.T) {
 	}
 	if code, _ := e.do(t, "GET", "/api/nope", nil, false); code != 404 {
 		t.Fatalf("未知接口应该 404，得到 %d", code)
+	}
+}
+
+func TestManifestContentType(t *testing.T) {
+	e := newEnv(t)
+	resp, err := e.c.Get(e.ts.URL + "/manifest.webmanifest")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	if got := resp.Header.Get("Content-Type"); resp.StatusCode != http.StatusOK || got != "application/manifest+json" {
+		t.Fatalf("manifest: status %d, Content-Type %q", resp.StatusCode, got)
 	}
 }
