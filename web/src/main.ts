@@ -8,10 +8,12 @@ import { h, mount, timeAgo } from './dom'
 import { terminalView } from './terminal'
 import { clearComposerDrafts } from './composer'
 import { attentionView } from './attention'
+import { pushSettings } from './push'
 
 const app = document.getElementById('app')!
 let me: User | null = null
 let cleanup: (() => void) | null = null // 离开页面时要做的清理（比如关闭终端连接）
+let afterLogin = '#/hosts'
 
 function go(hash: string) {
   if (location.hash === hash) void route()
@@ -102,7 +104,9 @@ function loginView() {
           err.clear()
           try {
             me = (await api.login(user.value.trim(), pw.value)).user
-            go('#/hosts')
+            const target = afterLogin
+            afterLogin = '#/hosts'
+            go(target)
           } catch (e) {
             err.show(e)
           }
@@ -128,7 +132,12 @@ async function hostsView() {
     me = null
     go('#/login')
   })
-  cleanup = attention.dispose
+  const push = pushSettings()
+  attention.root.append(push.section)
+  cleanup = () => {
+    attention.dispose()
+    push.dispose()
+  }
 
   const render = async () => {
     try {
@@ -404,7 +413,10 @@ async function route() {
       return
     }
   }
-  if (!me) return path === '/login' ? loginView() : go('#/login')
+  if (!me) {
+    if (/^\/term\/\d+\/[A-Za-z0-9_-]{1,64}$/.test(path)) afterLogin = location.hash
+    return path === '/login' ? loginView() : go('#/login')
+  }
   if (path === '/login') return go('#/hosts')
 
   let m: RegExpMatchArray | null

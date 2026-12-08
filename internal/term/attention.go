@@ -43,8 +43,16 @@ func (m *Manager) ensureWatch(key string, req OpenRequest) {
 		defer cancel()
 		req.Observe(ctx, func(items []attention.Item) {
 			watch.mu.Lock()
+			previous := watch.items
 			watch.items = items
 			watch.mu.Unlock()
+			if req.NotifyWaiting != nil && ctx.Err() == nil {
+				for _, item := range items {
+					if !containsWaiting(previous, item) {
+						req.NotifyWaiting(WaitingItem{HostID: watch.hostID, Session: watch.name, Item: item})
+					}
+				}
+			}
 		})
 		m.mu.Lock()
 		if m.watches[key] == watch {
@@ -52,6 +60,27 @@ func (m *Manager) ensureWatch(key string, req OpenRequest) {
 		}
 		m.mu.Unlock()
 	}()
+}
+
+func containsWaiting(items []attention.Item, target attention.Item) bool {
+	for _, item := range items {
+		if item.Pane == target.Pane && item.Kind == target.Kind && item.Since.Equal(target.Since) {
+			return true
+		}
+	}
+	return false
+}
+
+func (m *Manager) StillWaiting(owner int64, item WaitingItem) bool {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	watch := m.watches[sessionKey(owner, item.HostID, item.Session)]
+	if watch == nil {
+		return false
+	}
+	watch.mu.Lock()
+	defer watch.mu.Unlock()
+	return containsWaiting(watch.items, item.Item)
 }
 
 func (m *Manager) stopWatch(key string) {

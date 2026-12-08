@@ -191,6 +191,15 @@ button.danger {
   color: #fff;
   text-decoration: none;
 }
+.push-settings {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 0.45rem;
+}
+.push-settings button {
+  min-height: 44px;
+}
 
 /* ---------- 终端页 ---------- */
 .term-page {

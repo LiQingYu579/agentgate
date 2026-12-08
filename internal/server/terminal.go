@@ -123,6 +123,7 @@ func (s *Server) handleTerminal(w http.ResponseWriter, r *http.Request, u *store
 			defer client.Close()
 			sshx.WatchAttention(ctx, client, name, publish)
 		},
+		NotifyWaiting: func(item term.WaitingItem) { s.enqueuePush(u.ID, item) },
 	})
 	if err != nil {
 		switch {

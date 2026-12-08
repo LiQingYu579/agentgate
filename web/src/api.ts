@@ -69,6 +69,10 @@ export const api = {
   logout: () => request<{}>('POST', '/api/logout'),
   hosts: () => request<Host[]>('GET', '/api/hosts'),
   attention: (signal: AbortSignal) => request<Waiting[]>('GET', '/api/attention', undefined, signal),
+  pushConfig: (signal: AbortSignal) => request<{ enabled: boolean; public_key?: string }>('GET', '/api/push/config', undefined, signal),
+  pushStatus: (endpoint: string, signal: AbortSignal) => request<{ active: boolean }>('POST', '/api/push/device', { endpoint }, signal),
+  pushEnable: (subscription: PushSubscriptionJSON, signal: AbortSignal) => request<{}>('PUT', '/api/push/device', subscription, signal),
+  pushDisable: (endpoint: string, signal: AbortSignal) => request<{}>('DELETE', '/api/push/device', { endpoint }, signal),
   createHost: (h: {
     name: string
     address: string

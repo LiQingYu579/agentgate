@@ -53,6 +53,7 @@ type Server struct {
 	limiter *auth.Limiter
 	log     *log.Logger
 	terms   *term.Manager
+	push    *pushService
 
 	setupMu    sync.Mutex
 	setupToken string // 首次启动时的一次性令牌；创建管理员后清空
@@ -99,6 +100,10 @@ func (s *Server) Handler() http.Handler {
 
 	mux.HandleFunc("GET /api/hosts", s.requireUser(s.handleListHosts))
 	mux.HandleFunc("GET /api/attention", s.requireUser(s.handleAttention))
+	mux.HandleFunc("GET /api/push/config", s.requireUser(s.handlePushConfig))
+	mux.HandleFunc("PUT /api/push/device", s.requireUser(s.handlePushDevice))
+	mux.HandleFunc("POST /api/push/device", s.requireUser(s.handlePushDevice))
+	mux.HandleFunc("DELETE /api/push/device", s.requireUser(s.handlePushDevice))
 	mux.HandleFunc("POST /api/hosts", s.requireUser(s.handleCreateHost))
 	mux.HandleFunc("DELETE /api/hosts/{id}", s.requireUser(s.handleDeleteHost))
 	mux.HandleFunc("DELETE /api/hosts/{id}/hostkey", s.requireUser(s.handleResetHostKey))

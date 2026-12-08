@@ -21,16 +21,17 @@ type StartFunc func(ctx context.Context, cols, rows int) (*Remote, error)
 
 // OpenRequest 描述浏览器想打开哪个会话、上次收到哪了。
 type OpenRequest struct {
-	Owner      int64
-	HostID     int64
-	Name       string // tmux 会话名
-	Cols, Rows int    // 需要新建时的初始尺寸
-	Viewer     string // 浏览器窗口 id
-	SID        string // 上次连接的会话 ID
-	Offset     uint64 // 上次收到的位置
-	HasOffset  bool
-	Start      StartFunc
-	Observe    ObserveFunc
+	Owner         int64
+	HostID        int64
+	Name          string // tmux 会话名
+	Cols, Rows    int    // 需要新建时的初始尺寸
+	Viewer        string // 浏览器窗口 id
+	SID           string // 上次连接的会话 ID
+	Offset        uint64 // 上次收到的位置
+	HasOffset     bool
+	Start         StartFunc
+	Observe       ObserveFunc
+	NotifyWaiting func(WaitingItem)
 }
 
 // Opened 是 Open 的结果。Backlog 是需要先补发的输出（从 Start 偏移开始），

@@ -42,6 +42,17 @@ CREATE TABLE IF NOT EXISTS hosts (
 	created_at INTEGER NOT NULL
 );
 CREATE INDEX IF NOT EXISTS hosts_user ON hosts(user_id);
+CREATE TABLE IF NOT EXISTS push_identity (
+	id          INTEGER PRIMARY KEY CHECK (id = 1),
+	public_key  TEXT NOT NULL,
+	private_key BLOB NOT NULL
+);
+CREATE TABLE IF NOT EXISTS push_subscriptions (
+	endpoint_hash TEXT PRIMARY KEY,
+	session_hash  BLOB NOT NULL REFERENCES login_sessions(token_hash) ON DELETE CASCADE,
+	sealed        BLOB NOT NULL
+);
+CREATE INDEX IF NOT EXISTS push_subscriptions_session ON push_subscriptions(session_hash);
 `
 
 // Open 打开（或新建）数据库并建表。

@@ -6,7 +6,10 @@ import (
 	"errors"
 	"fmt"
 	"log"
+	"net"
 	"net/http"
+	"net/mail"
+	"net/url"
 	"os"
 	"os/signal"
 	"path/filepath"
@@ -93,6 +96,12 @@ func run() error {
 
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
+	if subject := pushSubject(publicURL, os.Getenv("AG_WEB_PUSH_CONTACT")); subject != "" {
+		if err := srv.ConfigurePush(ctx, subject); err != nil {
+			return fmt.Errorf("初始化 Web Push: %w", err)
+		}
+		go srv.RunPush(ctx)
+	}
 
 	if n, err := st.CountUsers(ctx); err != nil {
 		return err
@@ -124,4 +133,29 @@ func run() error {
 	shutdownCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
 	return hs.Shutdown(shutdownCtx)
+}
+
+func pushSubject(publicURL, contact string) string {
+	u, err := url.Parse(publicURL)
+	if err != nil || u.Hostname() == "" || u.User != nil {
+		return ""
+	}
+	name := u.Hostname()
+	loopback := name == "localhost" || net.ParseIP(name).IsLoopback()
+	if u.Scheme == "http" && (!loopback || contact == "") {
+		return ""
+	}
+	if u.Scheme != "https" && u.Scheme != "http" {
+		return ""
+	}
+	if contact != "" {
+		if address, err := mail.ParseAddress(contact); err == nil && address.Address == contact {
+			return contact
+		}
+		return ""
+	}
+	if loopback {
+		return ""
+	}
+	return "https://" + u.Host
 }

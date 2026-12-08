@@ -6,6 +6,7 @@
 从电脑或手机浏览器随时接上去看、回答、继续。关掉网页、手机锁屏、换设备，Agent 都不会停。
 
 > 第四阶段：手机首页显示需要你处理的 Codex 会话，点卡片接入原终端。见[第四阶段讲解](docs/第四阶段讲解.md)和[从零读懂 AgentGate](docs/第三阶段讲解.md)。
+> 第五阶段：Web Push 已实现并在独立内网预览测试。见[锁屏通知讲解](docs/第五阶段讲解.md)。
 > 思路参考了 [ihainan/corral](https://github.com/ihainan/corral)，代码从零编写。
 
 ```
@@ -40,7 +41,8 @@ make run                                 # 编译并启动，监听 0.0.0.0:8080
 | `AG_MASTER_KEY` | 必填 | 主密钥，用 `agentgate genkey` 生成。用来加密 SSH 凭据，**丢了就解不开已保存的凭据**，不要和数据库放在一起备份 |
 | `AG_ADDR` | `127.0.0.1:8080` | 监听地址。`make run` 默认用 `0.0.0.0:8080` 以便局域网访问 |
 | `AG_DATA_DIR` | `./data` | 数据库所在目录 |
-| `AG_PUBLIC_URL` | `http://<AG_ADDR>` | 只用于打印初始化链接 |
+| `AG_PUBLIC_URL` | `http://<AG_ADDR>` | 用于打印初始化链接。专用 HTTPS 入口也用于启用 Web Push |
+| `AG_WEB_PUSH_CONTACT` | 空 | 可选，用于 VAPID 的联系邮箱。给回环地址做开发测试时显式设置 |
 | `AG_SECURE_COOKIE` | 空 | 设为 `1` 时 Cookie 只走 HTTPS。放在 HTTPS 反向代理后面时打开 |
 | `AG_IDLE_TIMEOUT` | `12h` | 常驻会话没有任何浏览器查看超过这么久，网关断开 SSH（tmux 照常运行）。格式如 `30m`、`12h` |
 
@@ -96,5 +98,6 @@ deploy/             systemd 服务文件
 - [x] 第二阶段：网关常驻会话 + 输出环形缓冲 + 按偏移量续传 + 多窗口尺寸归属（手机切后台回来不用重画）
 - [x] 第三阶段：可配置按键栏、提示词草稿和粘贴、PWA 安装配置（HTTPS 或本机回环地址）
 - [x] 第四阶段：Codex 等待检测、首页待处理列表、接入原终端和处理后清除
-- [ ] 手机推送通知
+- [x] 第五阶段开发：Web Push 订阅、加密发送、点击返回终端
+- [ ] 为 AgentGate 配置专用 HTTPS，完成 iPhone 锁屏投递验收
 - [ ] 读取 Agent 会话日志，渲染成结构化对话

@@ -33,6 +33,9 @@ func (s *Server) staticHandler() http.Handler {
 					w.Header().Set("Content-Type", "application/manifest+json")
 					w.Header().Set("Cache-Control", "no-cache")
 				}
+				if p == "sw.js" {
+					w.Header().Set("Cache-Control", "no-cache")
+				}
 				files.ServeHTTP(w, r)
 				return
 			}
