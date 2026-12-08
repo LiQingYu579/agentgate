@@ -168,7 +168,6 @@ func (s *Session) broadcast(p []byte) {
 	defer s.mu.Unlock()
 	off := s.buf.end()
 	s.buf.write(p)
-	// （以后做通知时，在这里扫描输出里的"响铃"和"等待确认"信号。）
 	for sub := range s.subs {
 		select {
 		case sub.C <- Chunk{Offset: off, Data: append([]byte(nil), p...)}:
@@ -178,6 +177,12 @@ func (s *Session) broadcast(p []byte) {
 			s.removeSub(sub)
 		}
 	}
+}
+
+func (s *Session) refreshingScreen() bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.state == StateClosed && s.reason == refreshScreenReason
 }
 
 // writer 是唯一往主机写输入的 goroutine。主机不读输入时，卡住的只是它，

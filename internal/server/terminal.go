@@ -13,6 +13,7 @@ import (
 	"github.com/coder/websocket"
 	"golang.org/x/crypto/ssh"
 
+	"github.com/LiQingYu579/agentgate/internal/attention"
 	"github.com/LiQingYu579/agentgate/internal/sshx"
 	"github.com/LiQingYu579/agentgate/internal/store"
 	"github.com/LiQingYu579/agentgate/internal/term"
@@ -109,6 +110,18 @@ func (s *Server) handleTerminal(w http.ResponseWriter, r *http.Request, u *store
 		Viewer: viewer, SID: sid, Offset: offset, HasOffset: hasOffset,
 		Start: func(ctx context.Context, cols, rows int) (*term.Remote, error) {
 			return s.startRemote(ctx, u, h, name, cols, rows)
+		},
+		Observe: func(ctx context.Context, publish func([]attention.Item)) {
+			stored, err := s.store.GetHost(ctx, u.ID, h.ID)
+			if err != nil {
+				return
+			}
+			client, err := s.connectHost(ctx, u, stored)
+			if err != nil {
+				return
+			}
+			defer client.Close()
+			sshx.WatchAttention(ctx, client, name, publish)
 		},
 	})
 	if err != nil {

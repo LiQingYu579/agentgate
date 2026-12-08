@@ -24,13 +24,23 @@ export interface TmuxSession {
   valid: boolean
 }
 
+export interface Waiting {
+  host_id: number
+  session: string
+  pane: string
+  window: number
+  index: number
+  kind: 'permission' | 'question' | 'auth'
+  since: string
+}
+
 export class ApiError extends Error {
   constructor(public status: number, message: string) {
     super(message)
   }
 }
 
-async function request<T>(method: string, path: string, body?: unknown): Promise<T> {
+async function request<T>(method: string, path: string, body?: unknown, signal?: AbortSignal): Promise<T> {
   const headers: Record<string, string> = {}
   if (method !== 'GET') headers['X-Agentgate'] = '1' // 网关要求的防 CSRF 请求头
   if (body !== undefined) headers['Content-Type'] = 'application/json'
@@ -39,6 +49,7 @@ async function request<T>(method: string, path: string, body?: unknown): Promise
     headers,
     body: body === undefined ? undefined : JSON.stringify(body),
     credentials: 'same-origin',
+    signal,
   })
   let data: any = {}
   try {
@@ -57,6 +68,7 @@ export const api = {
   login: (username: string, password: string) => request<{ user: User }>('POST', '/api/login', { username, password }),
   logout: () => request<{}>('POST', '/api/logout'),
   hosts: () => request<Host[]>('GET', '/api/hosts'),
+  attention: (signal: AbortSignal) => request<Waiting[]>('GET', '/api/attention', undefined, signal),
   createHost: (h: {
     name: string
     address: string

@@ -98,6 +98,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("POST /api/logout", s.handleLogout)
 
 	mux.HandleFunc("GET /api/hosts", s.requireUser(s.handleListHosts))
+	mux.HandleFunc("GET /api/attention", s.requireUser(s.handleAttention))
 	mux.HandleFunc("POST /api/hosts", s.requireUser(s.handleCreateHost))
 	mux.HandleFunc("DELETE /api/hosts/{id}", s.requireUser(s.handleDeleteHost))
 	mux.HandleFunc("DELETE /api/hosts/{id}/hostkey", s.requireUser(s.handleResetHostKey))

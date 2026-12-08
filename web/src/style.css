@@ -158,6 +158,40 @@ button.danger {
   font-size: 0.9rem;
 }
 
+.attention h2 {
+  margin: 0;
+}
+.attention-list:empty {
+  display: none;
+}
+.attention-row {
+  display: flex;
+  align-items: center;
+  gap: 0.75rem;
+  padding: 0.65rem 0;
+  border-top: 1px solid var(--line);
+}
+.attention-details {
+  flex: 1;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.attention-reason {
+  margin-top: 0.2rem;
+  font-size: 0.9rem;
+}
+.attention-open {
+  display: inline-flex;
+  align-items: center;
+  white-space: nowrap;
+  min-height: 44px;
+  padding: 0.35rem 0.7rem;
+  border-radius: 7px;
+  background: var(--accent);
+  color: #fff;
+  text-decoration: none;
+}
+
 /* ---------- 终端页 ---------- */
 .term-page {
   position: fixed;

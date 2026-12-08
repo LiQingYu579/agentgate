@@ -7,6 +7,7 @@ import { api, ApiError, type Host, type User } from './api'
 import { h, mount, timeAgo } from './dom'
 import { terminalView } from './terminal'
 import { clearComposerDrafts } from './composer'
+import { attentionView } from './attention'
 
 const app = document.getElementById('app')!
 let me: User | null = null
@@ -122,10 +123,18 @@ function loginView() {
 async function hostsView() {
   const err = errorBox()
   const list = h('div', { class: 'list' }, h('p', { class: 'hint' }, '加载中…'))
+  let hostNames = new Map<number, string>()
+  const attention = attentionView((id) => hostNames.get(id) ?? `主机 ${id}`, () => {
+    me = null
+    go('#/login')
+  })
+  cleanup = attention.dispose
 
   const render = async () => {
     try {
       const hosts = await guarded(api.hosts())
+      hostNames = new Map(hosts.map((host) => [host.id, host.name]))
+      attention.render()
       if (hosts.length === 0) {
         mount(list, h('p', { class: 'hint' }, '还没有主机。在下面添加一台。'))
         return
@@ -162,6 +171,7 @@ async function hostsView() {
         ),
       ),
       err.el,
+      attention.root,
       list,
       addHostForm(render),
     ),
@@ -363,13 +373,14 @@ async function hostView(id: number) {
 
 async function termView(id: number, session: string) {
   let name = `主机 ${id}`
+  const back = hashParams().get('from') === 'attention' ? '#/hosts' : `#/host/${id}`
   try {
     const host = (await guarded(api.hosts())).find((x) => x.id === id)
     if (host) name = host.name
   } catch {
     return
   }
-  const v = terminalView(id, name, session, () => go(`#/host/${id}`))
+  const v = terminalView(id, name, session, () => go(back))
   mount(app, v.root)
   cleanup = v.dispose
 }
