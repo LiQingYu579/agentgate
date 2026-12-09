@@ -17,10 +17,31 @@ const STATUS_TEXT: Record<Status, string> = {
   error: '连接失败',
 }
 
+function copyInBrowser(text: string): boolean {
+  let copied = false
+  const onCopy = (event: ClipboardEvent) => {
+    if (!event.clipboardData) return
+    event.clipboardData.setData('text/plain', text)
+    event.preventDefault()
+    event.stopImmediatePropagation()
+    copied = true
+  }
+  document.addEventListener('copy', onCopy, true)
+  try {
+    return document.execCommand('copy') && copied
+  } catch {
+    return false
+  } finally {
+    document.removeEventListener('copy', onCopy, true)
+  }
+}
+
 export function terminalView(hostId: number, hostName: string, session: string, onBack: () => void, task?: TaskTerminal) {
   const statusEl = h('span', { class: 'status', role: 'status' }, STATUS_TEXT.connecting)
   const latencyEl = h('span', { class: 'latency' })
   const retryBtn = h('button', { class: 'small', hidden: true }, '重试')
+  const copyBtn = h('button', { type: 'button', disabled: true }, '复制选中')
+  const copyNotice = h('span', { class: 'terminal-copy-notice', role: 'status' })
   const termEl = h('div', { class: 'term' })
 
   const term = new Terminal({
@@ -32,6 +53,35 @@ export function terminalView(hostId: number, hostName: string, session: string, 
   })
   const fit = new FitAddon()
   term.loadAddon(fit)
+
+  const copySelection = async () => {
+    const text = term.getSelection()
+    if (!text) return
+    let copied = false
+    if (navigator.clipboard?.writeText) {
+      try {
+        await navigator.clipboard.writeText(text)
+        copied = true
+      } catch {
+        // Intranet browsers can deny clipboard permission.
+      }
+    }
+    if (!copied) copied = copyInBrowser(text)
+    copyNotice.textContent = copied ? '已复制' : '浏览器未允许复制'
+  }
+
+  term.onSelectionChange(() => {
+    copyBtn.disabled = !term.hasSelection()
+    copyNotice.textContent = ''
+  })
+  term.attachCustomKeyEventHandler((event) => {
+    if (event.type !== 'keydown' || event.isComposing || event.altKey ||
+        (!event.ctrlKey && !event.metaKey) || event.key.toLowerCase() !== 'c' || !term.hasSelection()) return true
+    event.preventDefault()
+    if (!event.repeat) void copySelection()
+    return false
+  })
+  copyBtn.addEventListener('click', () => void copySelection())
 
   // 尺寸归属：手机和电脑同时开着同一个会话时，终端只能有一个尺寸。
   // own=true 表示由这个窗口说了算，窗口变大变小时终端跟着变；
@@ -117,7 +167,9 @@ export function terminalView(hostId: number, hostName: string, session: string, 
     keys.keybar,
     h('div', { class: 'terminal-tools' },
       h('button', { type: 'button', onclick: composer.open }, '写提示词'),
+      copyBtn,
       h('button', { type: 'button', onclick: keys.open }, '按键设置'),
+      copyNotice,
     ),
     composer.dialog,
     keys.dialog,

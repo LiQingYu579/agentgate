@@ -275,6 +275,8 @@ button.danger {
 }
 .terminal-tools {
   display: flex;
+  align-items: center;
+  flex-wrap: wrap;
   gap: 0.5rem;
   padding: 0.3rem 0.5rem;
   border-top: 1px solid #333;
@@ -284,6 +286,16 @@ button.danger {
   padding: 0.3rem 0.9rem;
   background: #333;
   color: #eee;
+}
+.terminal-tools button:disabled {
+  opacity: 0.55;
+  cursor: default;
+}
+.terminal-copy-notice {
+  font-size: 0.85rem;
+}
+.terminal-copy-notice:empty {
+  display: none;
 }
 .term-bar {
   display: flex;
