@@ -158,6 +158,67 @@ button.danger {
   font-size: 0.9rem;
 }
 
+.task-link {
+  display: inline-flex;
+  align-items: center;
+  min-height: 44px;
+  flex-shrink: 0;
+  color: var(--text);
+  text-underline-offset: 0.2em;
+}
+.task-row {
+  justify-content: space-between;
+  min-height: 44px;
+  color: var(--text);
+  text-decoration: none;
+}
+.task-row:hover .name {
+  text-decoration: underline;
+}
+.task-field,
+.task-role {
+  display: grid;
+  gap: 0.35rem;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.task-field input,
+.task-field select,
+.task-field textarea {
+  width: 100%;
+  font-size: 16px;
+}
+.task-role {
+  flex: 1;
+}
+.task-actions {
+  display: flex;
+  gap: 0.5rem;
+  flex-wrap: wrap;
+  align-items: center;
+}
+.task-actions button:disabled {
+  opacity: 0.55;
+  cursor: default;
+}
+.task-history {
+  margin: 0;
+  padding-inline-start: 1.35em;
+}
+.task-history li + li {
+  margin-top: 0.75rem;
+}
+.task-note {
+  margin: 0.35em 0 0;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.top h1,
+.task-row .name {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
 .attention h2 {
   margin: 0;
 }

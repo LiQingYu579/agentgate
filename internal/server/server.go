@@ -44,6 +44,7 @@ type Config struct {
 	// 0 表示用默认值 12 小时。
 	IdleTimeout time.Duration
 	Logger      *log.Logger
+	Version     string
 }
 
 type Server struct {
@@ -100,6 +101,10 @@ func (s *Server) Handler() http.Handler {
 
 	mux.HandleFunc("GET /api/hosts", s.requireUser(s.handleListHosts))
 	mux.HandleFunc("GET /api/attention", s.requireUser(s.handleAttention))
+	mux.HandleFunc("GET /api/tasks", s.requireUser(s.handleListTasks))
+	mux.HandleFunc("POST /api/tasks", s.requireUser(s.handleCreateTask))
+	mux.HandleFunc("GET /api/tasks/{id}", s.requireUser(s.handleGetTask))
+	mux.HandleFunc("POST /api/tasks/{id}/events", s.requireUser(s.handleTaskEvent))
 	mux.HandleFunc("GET /api/push/config", s.requireUser(s.handlePushConfig))
 	mux.HandleFunc("PUT /api/push/device", s.requireUser(s.handlePushDevice))
 	mux.HandleFunc("POST /api/push/device", s.requireUser(s.handlePushDevice))
@@ -175,7 +180,7 @@ func (s *Server) handleStatus(w http.ResponseWriter, r *http.Request) {
 		s.internalError(w, err)
 		return
 	}
-	resp := map[string]any{"setup_needed": n == 0}
+	resp := map[string]any{"setup_needed": n == 0, "version": s.cfg.Version}
 	if u := s.currentUser(r); u != nil {
 		resp["user"] = u
 	}

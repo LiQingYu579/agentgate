@@ -42,15 +42,15 @@ func TestValidSessionName(t *testing.T) {
 }
 
 func TestParseSessions(t *testing.T) {
-	out := "main\t2\t1\t1700000000\nbad name\t1\t0\t1700000001\n\ngarbage\n"
+	out := "main|2|1|1700000000|12:1700000000:$3:1700000000\nbad |name|1|0|1700000001|12:1700000000:$4:1700000001\n\ngarbage\n"
 	got := parseSessions(out)
 	if len(got) != 2 {
 		t.Fatalf("应该解析出 2 个会话，得到 %d", len(got))
 	}
-	if got[0].Name != "main" || got[0].Windows != 2 || got[0].Attached != 1 || !got[0].Valid {
+	if got[0].Name != "main" || got[0].Windows != 2 || got[0].Attached != 1 || !got[0].Valid || got[0].Identity != "12:1700000000:$3:1700000000" {
 		t.Fatalf("第一个会话解析不对: %+v", got[0])
 	}
-	if got[1].Valid {
+	if got[1].Valid || got[1].Name != "bad |name" || got[1].Identity != "" {
 		t.Fatal("带空格的名字应该标记为不可接入")
 	}
 }
@@ -108,7 +108,7 @@ func serveConn(nc net.Conn, cfg *ssh.ServerConfig) {
 			for req := range in {
 				if req.Type == "exec" {
 					req.Reply(true, nil)
-					io.WriteString(ch, "main\t1\t0\t1700000000\n")
+					io.WriteString(ch, "main|1|0|1700000000|12:1700000000:$0:1700000000\n")
 					ch.SendRequest("exit-status", false, ssh.Marshal(struct{ Status uint32 }{0}))
 					ch.Close()
 					return

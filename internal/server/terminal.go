@@ -104,12 +104,40 @@ func (s *Server) handleTerminal(w http.ResponseWriter, r *http.Request, u *store
 		sendCtl(ctx, c, ctlMsg{T: "error", Message: msg})
 		c.Close(websocket.StatusNormalClosure, "")
 	}
+	var identity string
+	var taskID int64
+	role := q.Get("role")
+	if q.Has("task") || q.Has("role") {
+		taskID, err = strconv.ParseInt(q.Get("task"), 10, 64)
+		if err != nil || taskID <= 0 {
+			fail("任务链接无效")
+			return
+		}
+		task, err := s.store.GetTask(ctx, u.ID, taskID)
+		if err != nil || task.HostID == nil || *task.HostID != h.ID {
+			fail("找不到任务对应的会话")
+			return
+		}
+		var bound store.TaskSession
+		switch role {
+		case "lead":
+			bound = task.Lead
+		case "reviewer":
+			bound = task.Reviewer
+		}
+		if bound.Name != name || !validTaskSession(bound) {
+			fail("找不到任务对应的会话")
+			return
+		}
+		identity = bound.Identity
+	}
 
 	opened, err := s.terms.Open(ctx, term.OpenRequest{
-		Owner: u.ID, HostID: h.ID, Name: name, Cols: cols, Rows: rows,
+		Owner: u.ID, HostID: h.ID, Name: name, Identity: identity, Cols: cols, Rows: rows,
+		TaskID: taskID, Role: role,
 		Viewer: viewer, SID: sid, Offset: offset, HasOffset: hasOffset,
 		Start: func(ctx context.Context, cols, rows int) (*term.Remote, error) {
-			return s.startRemote(ctx, u, h, name, cols, rows)
+			return s.startRemote(ctx, u, h, name, identity, cols, rows)
 		},
 		Observe: func(ctx context.Context, publish func([]attention.Item)) {
 			stored, err := s.store.GetHost(ctx, u.ID, h.ID)
@@ -121,7 +149,11 @@ func (s *Server) handleTerminal(w http.ResponseWriter, r *http.Request, u *store
 				return
 			}
 			defer client.Close()
-			sshx.WatchAttention(ctx, client, name, publish)
+			if identity == "" {
+				sshx.WatchAttention(ctx, client, name, publish)
+			} else {
+				sshx.WatchExistingAttention(ctx, client, name, identity, publish)
+			}
 		},
 		NotifyWaiting: func(item term.WaitingItem) { s.enqueuePush(u.ID, item) },
 	})
@@ -131,7 +163,7 @@ func (s *Server) handleTerminal(w http.ResponseWriter, r *http.Request, u *store
 			// 网关正在重启：不是致命错误，让浏览器稍后重连
 			sendCtl(ctx, c, ctlMsg{T: "state", State: term.StateClosed, Reason: err.Error()})
 			c.Close(websocket.StatusTryAgainLater, "")
-		case errors.Is(err, term.ErrTooMany), errors.Is(err, term.ErrTooManyViewers):
+		case errors.Is(err, term.ErrTooMany), errors.Is(err, term.ErrTooManyViewers), errors.Is(err, errTaskSessionGone):
 			fail(err.Error())
 		default:
 			_, msg := describeConnErr(err)
@@ -262,10 +294,19 @@ func sendCtl(ctx context.Context, c *websocket.Conn, m ctlMsg) bool {
 
 // startRemote 连接主机、申请伪终端、在里面 attach tmux。会话的 SSH 连接由网关长期持有，
 // 所以这里不使用请求的 ctx 控制连接寿命，只用它控制"连接建立"这一步。
-func (s *Server) startRemote(ctx context.Context, u *store.User, h *store.Host, name string, cols, rows int) (*term.Remote, error) {
+func (s *Server) startRemote(ctx context.Context, u *store.User, h *store.Host, name, identity string, cols, rows int) (*term.Remote, error) {
 	client, err := s.connectHost(ctx, u, h)
 	if err != nil {
 		return nil, err
+	}
+	command := sshx.AttachCommand(name)
+	if identity != "" {
+		sessions, err := sshx.ListSessions(ctx, client)
+		if err != nil || !hasTaskSession(sessions, store.TaskSession{Name: name, Identity: identity}) {
+			client.Close()
+			return nil, errTaskSessionGone
+		}
+		command = sshx.ExistingSessionCommand(name, identity, false)
 	}
 	sess, err := client.NewSession()
 	if err != nil {
@@ -288,7 +329,7 @@ func (s *Server) startRemote(ctx context.Context, u *store.User, h *store.Host, 
 	if err := errors.Join(err1, err2, err3); err != nil {
 		return fail(err)
 	}
-	if err := sess.Start(sshx.AttachCommand(name)); err != nil {
+	if err := sess.Start(command); err != nil {
 		return fail(err)
 	}
 	return &term.Remote{

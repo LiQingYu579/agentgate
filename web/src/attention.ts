@@ -32,7 +32,11 @@ export function attentionView(hostName: (id: number) => string, onExpired: () =>
           h('div', { class: 'hint' }, `${labels[i]} · tmux ${item.window}.${item.index}`),
           h('div', { class: 'attention-reason' }, REASONS[item.kind]),
         ),
-        h('a', { class: 'attention-open', href: `#/term/${item.host_id}/${encodeURIComponent(item.session)}?from=attention` }, '接入终端'),
+        h('a', {
+          class: 'attention-open',
+          href: `#/term/${item.host_id}/${encodeURIComponent(item.session)}?from=attention` +
+            (item.task_id && item.role ? `&task=${item.task_id}&role=${item.role}` : ''),
+        }, '接入终端'),
       ),
     ))
   }

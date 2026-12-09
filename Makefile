@@ -5,6 +5,7 @@ GOPROXY ?= https://goproxy.cn,direct
 # npm 默认用腾讯镜像：npmmirror 对新发布的包有同步延迟，会 404。
 # 覆盖示例：make web NPM_REGISTRY=https://registry.npmjs.org
 NPM_REGISTRY ?= https://mirrors.cloud.tencent.com/npm
+VERSION ?= $(shell git describe --tags --exact-match HEAD 2>/dev/null || echo dev)
 export GOPROXY
 
 all: build
@@ -21,7 +22,7 @@ web:
 
 # 编译出单个可执行文件 bin/agentgate（纯 Go，不需要 C 编译器）
 build: deps web
-	CGO_ENABLED=0 go build -trimpath -o bin/agentgate ./cmd/agentgate
+	CGO_ENABLED=0 go build -trimpath -ldflags '-X main.version=$(VERSION)' -o bin/agentgate ./cmd/agentgate
 
 test: deps
 	go vet ./...

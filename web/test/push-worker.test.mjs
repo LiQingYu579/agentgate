@@ -39,5 +39,8 @@ await fire('push', {data:{json: () => ({target:'https://other.example/path', tag
 assert.equal(shown[1].options.data.target, '/#/hosts');
 await fire('push', {data:{json(){ throw new Error('malformed'); }}});
 assert.equal(shown[2].options.data.target, '/#/hosts');
+const taskTarget = `${target}&task=42&role=reviewer`;
+await fire('push', {data:{json: () => ({target: taskTarget})}});
+assert.equal(shown[3].options.data.target, taskTarget);
 assert.equal(events.has('fetch'), false);
 console.log('Worker shows generic alerts, opens or focuses the correct terminal, and keeps fallback navigation on its own origin.');

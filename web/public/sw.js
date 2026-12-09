@@ -6,7 +6,7 @@ self.addEventListener('push', (event) => {
   } catch {
     data = null
   }
-  const target = typeof data?.target === 'string' && /^\/#\/term\/\d+\/[A-Za-z0-9_-]{1,64}\?from=attention$/.test(data.target)
+  const target = typeof data?.target === 'string' && /^\/#\/term\/\d+\/[A-Za-z0-9_-]{1,64}\?from=attention(?:&task=\d+&role=(?:lead|reviewer))?$/.test(data.target)
     ? data.target : '/#/hosts'
   const tag = typeof data?.tag === 'string' && /^[a-f0-9]{24}$/.test(data.tag) ? data.tag : 'agentgate-attention'
   event.waitUntil(self.registration.showNotification('AgentGate', {

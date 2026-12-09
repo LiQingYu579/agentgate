@@ -6,7 +6,10 @@
 // 重连时把它们带上，网关就只补发缺的那一段，屏幕不清、不闪。
 // 网关重启过、或者缺得太多时，网关会让我们清屏，然后发一份完整的屏幕。
 
+import type { TaskRole } from './api'
+
 export type Status = 'connecting' | 'open' | 'reconnecting' | 'offline' | 'ended' | 'error'
+export type TaskTerminal = { id: string; role: TaskRole }
 
 export interface Handlers {
   onReset(): void // 清屏，接下来会收到完整的屏幕
@@ -47,6 +50,7 @@ export class TermConnection {
     private session: string,
     private size: () => { cols: number; rows: number },
     private h: Handlers,
+    private task?: TaskTerminal,
   ) {
     window.addEventListener('online', this.wake)
     window.addEventListener('offline', this.onOffline)
@@ -119,6 +123,10 @@ export class TermConnection {
     const gen = this.gen
     const { cols, rows } = this.size()
     const q = new URLSearchParams({ session: this.session, cols: String(cols), rows: String(rows), viewer: this.viewer })
+    if (this.task) {
+      q.set('task', this.task.id)
+      q.set('role', this.task.role)
+    }
     if (this.sid !== null && this.offset !== null) {
       q.set('sid', this.sid)
       q.set('offset', String(this.offset))

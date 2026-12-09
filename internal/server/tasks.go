@@ -1,0 +1,153 @@
+package server
+
+import (
+	"errors"
+	"net/http"
+	"regexp"
+	"strings"
+	"unicode/utf8"
+
+	"github.com/LiQingYu579/agentgate/internal/sshx"
+	"github.com/LiQingYu579/agentgate/internal/store"
+)
+
+var gitRevision = regexp.MustCompile(`^(?:[0-9a-f]{40}|[0-9a-f]{64})$`)
+var errTaskSessionGone = errors.New("原 tmux 会话已结束或已被替换")
+
+func (s *Server) handleListTasks(w http.ResponseWriter, r *http.Request, u *store.User) {
+	tasks, err := s.store.ListTasks(r.Context(), u.ID)
+	if err != nil {
+		s.internalError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, tasks)
+}
+
+func (s *Server) handleCreateTask(w http.ResponseWriter, r *http.Request, u *store.User) {
+	var req struct {
+		Title    string            `json:"title"`
+		HostID   int64             `json:"host_id"`
+		Lead     store.TaskSession `json:"lead"`
+		Reviewer store.TaskSession `json:"reviewer"`
+	}
+	if !readJSON(w, r, &req) {
+		return
+	}
+	req.Title = strings.TrimSpace(req.Title)
+	if req.Title == "" || utf8.RuneCountInString(req.Title) > 120 {
+		writeErr(w, http.StatusBadRequest, "任务名称需要 1 到 120 个字符")
+		return
+	}
+	if !validTaskSession(req.Lead) || !validTaskSession(req.Reviewer) || req.Lead.Name == req.Reviewer.Name {
+		writeErr(w, http.StatusBadRequest, "请选择两个不同的 tmux 会话")
+		return
+	}
+	host, err := s.store.GetHost(r.Context(), u.ID, req.HostID)
+	if err != nil {
+		s.writeTaskError(w, err)
+		return
+	}
+	client, err := s.connectHost(r.Context(), u, host)
+	if err != nil {
+		code, msg := describeConnErr(err)
+		writeErr(w, code, msg)
+		return
+	}
+	defer client.Close()
+	sessions, err := sshx.ListSessions(r.Context(), client)
+	if err != nil {
+		writeErr(w, http.StatusBadGateway, "无法核对主机上的 tmux 会话")
+		return
+	}
+	if !hasTaskSession(sessions, req.Lead) || !hasTaskSession(sessions, req.Reviewer) {
+		writeErr(w, http.StatusConflict, "tmux 会话已变化，请重新选择")
+		return
+	}
+	id, err := s.store.CreateTask(r.Context(), u.ID, host.ID, req.Title, req.Lead, req.Reviewer)
+	if err != nil {
+		s.writeTaskError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusCreated, map[string]int64{"id": id})
+}
+
+func validTaskSession(binding store.TaskSession) bool {
+	return sshx.ValidSessionName(binding.Name) && sshx.ValidSessionIdentity(binding.Identity)
+}
+
+func hasTaskSession(sessions []sshx.TmuxSession, binding store.TaskSession) bool {
+	for _, session := range sessions {
+		if session.Name == binding.Name && session.Identity == binding.Identity {
+			return true
+		}
+	}
+	return false
+}
+
+func (s *Server) handleGetTask(w http.ResponseWriter, r *http.Request, u *store.User) {
+	id, ok := pathID(w, r)
+	if !ok {
+		return
+	}
+	task, err := s.store.GetTask(r.Context(), u.ID, id)
+	if err != nil {
+		s.writeTaskError(w, err)
+		return
+	}
+	history, err := s.store.TaskHistory(r.Context(), u.ID, id)
+	if err != nil {
+		s.internalError(w, err)
+		return
+	}
+	if len(history) != 0 {
+		task.Latest = &history[0]
+	}
+	writeJSON(w, http.StatusOK, struct {
+		store.Task
+		History []store.TaskEvent `json:"history"`
+	}{task, history})
+}
+
+func (s *Server) handleTaskEvent(w http.ResponseWriter, r *http.Request, u *store.User) {
+	id, ok := pathID(w, r)
+	if !ok {
+		return
+	}
+	var req struct {
+		After    int64  `json:"after"`
+		Kind     string `json:"kind"`
+		Revision string `json:"revision"`
+		Note     string `json:"note"`
+	}
+	if !readJSON(w, r, &req) {
+		return
+	}
+	req.Note = strings.TrimSpace(req.Note)
+	req.Revision = strings.ToLower(strings.TrimSpace(req.Revision))
+	if utf8.RuneCountInString(req.Note) > 3000 || (req.Note == "" && req.Kind != "approved") {
+		writeErr(w, http.StatusBadRequest, "请填写交付或评审说明，最多 3000 个字符")
+		return
+	}
+	if req.Kind == "submit" && !gitRevision.MatchString(req.Revision) {
+		writeErr(w, http.StatusBadRequest, "请填写完整 Git 提交号，可用 git rev-parse HEAD 获取")
+		return
+	}
+	event, err := s.store.AppendTaskEvent(r.Context(), u.ID, id, req.After,
+		store.TaskEvent{Kind: req.Kind, Revision: req.Revision, Note: req.Note})
+	if err != nil {
+		s.writeTaskError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusCreated, event)
+}
+
+func (s *Server) writeTaskError(w http.ResponseWriter, err error) {
+	switch {
+	case errors.Is(err, store.ErrNotFound):
+		writeErr(w, http.StatusNotFound, "任务或主机不存在")
+	case errors.Is(err, store.ErrTaskConflict):
+		writeErr(w, http.StatusConflict, "任务状态已变化，或这次交付的提交号与上一版相同，请刷新后核对")
+	default:
+		s.internalError(w, err)
+	}
+}

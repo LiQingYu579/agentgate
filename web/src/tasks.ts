@@ -1,0 +1,195 @@
+import { api, type Host, type Task, type TaskEvent, type TaskEventKind, type TaskRole, type TaskSession } from './api'
+import { h, mount } from './dom'
+
+type Guard = <T>(request: Promise<T>) => Promise<T>
+
+const eventText: Record<TaskEventKind, string> = {
+  submit: '提交评审',
+  changes_requested: '发回修改',
+  approved: '评审通过',
+}
+
+function stage(task: Task): string {
+  switch (task.latest?.kind) {
+    case 'submit': return '等评审'
+    case 'changes_requested': return '等主做修改'
+    case 'approved': return '评审通过'
+    default: return '等主做提交'
+  }
+}
+
+function errorLine() {
+  return h('p', { class: 'error', role: 'alert', hidden: true })
+}
+
+function showError(line: HTMLElement, err: unknown) {
+  line.textContent = err instanceof Error ? err.message : String(err)
+  line.hidden = false
+}
+
+function heading(back: string, label: string, title: string) {
+  return h('header', { class: 'top' }, h('a', { class: 'task-link', href: back }, label), h('h1', {}, title))
+}
+
+function field(text: string, input: HTMLElement) {
+  return h('label', { class: 'task-field' }, text, input)
+}
+
+export function tasksView(guard: Guard, go: (hash: string) => void) {
+  const err = errorLine()
+  const list = h('section', { class: 'list', 'aria-label': '任务列表' }, h('p', { class: 'hint' }, '正在加载任务…'))
+  const create = h('div')
+  const root = h('div', { class: 'page' }, heading('#/hosts', '← 主机', '任务'), err, list, create)
+  void guard(api.tasks()).then((tasks) => {
+    mount(list, ...tasks.map((task) => h('a', { class: 'row task-row', href: `#/tasks/${task.id}` },
+      h('span', { class: 'name' }, task.title), h('span', { class: 'hint' }, stage(task)))))
+    if (tasks.length === 0) mount(list, h('p', { class: 'hint' }, '还没有任务。'))
+  }).catch((error) => { mount(list); showError(err, error) })
+  void guard(api.hosts()).then((hosts) => mount(create, newTaskForm(hosts, guard, go)))
+    .catch((error) => showError(err, error))
+  return root
+}
+
+function newTaskForm(hosts: Host[], guard: Guard, go: (hash: string) => void) {
+  if (!hosts.length) return h('p', { class: 'hint' }, '请先在「主机」添加一台运行 tmux 的主机。')
+  const title = h('input', { required: true, maxLength: 120 })
+  const host = h('select', { required: true }, ...hosts.map((item) =>
+    h('option', { value: String(item.id) }, item.name)))
+  const lead = h('select', { required: true })
+  const reviewer = h('select', { required: true })
+  const err = errorLine()
+  const help = h('p', { class: 'hint', role: 'status' })
+  const submit = h('button', { type: 'submit', disabled: true }, '创建任务')
+  const reload = h('button', { class: 'small secondary', type: 'button' }, '刷新会话')
+  let sessions: TaskSession[] = []
+  let loading: AbortController | undefined
+
+  const listSessions = async () => {
+    loading?.abort()
+    loading = new AbortController()
+    const signal = loading.signal
+    sessions = []
+    lead.disabled = reviewer.disabled = submit.disabled = true
+    mount(lead)
+    mount(reviewer)
+    err.hidden = true
+    help.textContent = '正在读取现有 tmux 会话…'
+    try {
+      const result = await guard(api.sessions(Number(host.value), signal))
+      if (signal.aborted) return
+      sessions = result.sessions.flatMap((item) => item.valid && item.identity ? [{ name: item.name, identity: item.identity }] : [])
+      for (const picker of [lead, reviewer]) {
+        mount(picker, h('option', { value: '' }, '选择会话'),
+          ...sessions.map((session) => h('option', { value: session.identity }, session.name)))
+      }
+      lead.disabled = reviewer.disabled = submit.disabled = sessions.length < 2
+      help.textContent = sessions.length < 2 ? '请先在这台主机打开两个 tmux 会话，再刷新列表。' : ''
+    } catch (error) {
+      if (signal.aborted) return
+      help.textContent = ''
+      showError(err, error)
+    }
+  }
+  host.addEventListener('change', listSessions)
+  reload.addEventListener('click', listSessions)
+  const form = h('form', { class: 'card' }, h('h2', {}, '新建任务'), field('任务名称', title), field('主机', host),
+    field('主做会话', lead), field('评审会话', reviewer), help, err,
+    h('div', { class: 'task-actions' }, submit, reload))
+  form.addEventListener('submit', async (event) => {
+    event.preventDefault()
+    if (submit.disabled) return
+    err.hidden = true
+    const main = sessions.find((session) => session.identity === lead.value)
+    const review = sessions.find((session) => session.identity === reviewer.value)
+    if (!main || !review || main === review) return showError(err, '请选择两个不同的会话。')
+    host.disabled = lead.disabled = reviewer.disabled = reload.disabled = submit.disabled = true
+    try {
+      const result = await guard(api.createTask({ title: title.value.trim(), host_id: Number(host.value), lead: main, reviewer: review }))
+      if (form.isConnected) go(`#/tasks/${result.id}`)
+    } catch (error) {
+      showError(err, error)
+      host.disabled = lead.disabled = reviewer.disabled = reload.disabled = submit.disabled = false
+    }
+  })
+  void listSessions()
+  return form
+}
+
+function roleCard(task: Task, role: TaskRole, text: string) {
+  const session = task[role]
+  const href = `#/term/${task.host_id}/${encodeURIComponent(session.name)}?task=${task.id}&role=${role}`
+  return h('div', { class: 'row' },
+    h('div', { class: 'task-role' }, h('strong', {}, text), h('span', { class: 'hint mono' }, session.name)),
+    task.host_id ? h('a', { href, class: 'task-link' }, `打开${text}终端`) : h('span', { class: 'hint' }, '主机已删除'))
+}
+
+function handoffForm(task: Task, guard: Guard, refresh: () => Promise<void>) {
+  if (task.latest?.kind === 'approved') return null
+  const reviewing = task.latest?.kind === 'submit'
+  const rev = h('input', { required: !reviewing, maxLength: 64, spellcheck: false, autocomplete: 'off', class: 'mono',
+    pattern: '[a-fA-F0-9]{40}|[a-fA-F0-9]{64}', placeholder: '在仓库里运行 git rev-parse HEAD' })
+  const note = h('textarea', { rows: 4, maxLength: 3000 })
+  const err = errorLine()
+  const actions: TaskEventKind[] = reviewing ? ['changes_requested', 'approved'] : ['submit']
+  const buttons = actions.map((kind) => h('button', { type: 'submit', value: kind }, eventText[kind]))
+  const form = h('form', { class: 'card' }, h('h2', {}, reviewing ? '记录评审结果' : '交给评审'),
+    reviewing ? null : field('完整 Git 提交号', rev),
+    field(reviewing ? '评审意见（通过时可留空）' : '改动与验证说明', note), err,
+    h('div', { class: 'task-actions' }, ...buttons))
+  form.addEventListener('submit', async (event) => {
+    event.preventDefault()
+    if (buttons.some((button) => button.disabled)) return
+    err.hidden = true
+    const kind = (event.submitter as HTMLButtonElement | null)?.value as TaskEventKind
+    if (!actions.includes(kind)) return
+    if (kind !== 'approved' && !note.value.trim()) return showError(err, '请填写交付或评审说明。')
+    buttons.forEach((button) => { button.disabled = true })
+    try {
+      await guard(api.taskEvent(task.id, { after: task.latest?.id ?? 0,
+        kind, revision: reviewing ? '' : rev.value.trim(), note: note.value.trim() }))
+      await refresh()
+    } catch (error) {
+      buttons.forEach((button) => { button.disabled = false })
+      showError(err, error)
+    }
+  })
+  return form
+}
+
+function historyRow(event: TaskEvent) {
+  return h('li', {}, h('strong', {}, eventText[event.kind]), ' · ',
+    h('time', { class: 'hint', dateTime: new Date(event.created_at * 1000).toISOString() },
+      new Date(event.created_at * 1000).toLocaleString()),
+    h('div', { class: 'hint mono' }, event.revision),
+    event.note ? h('p', { class: 'task-note' }, event.note) : null)
+}
+
+export function taskDetailView(id: number, guard: Guard) {
+  const root = h('div', { class: 'page' }, heading('#/tasks', '← 任务', '正在加载…'))
+  const refresh = async () => {
+    try {
+      const task = await guard(api.task(id))
+      const latest = task.latest
+      const header = heading('#/tasks', '← 任务', task.title)
+      const handoff = handoffForm(task, guard, refresh)
+      const reload = h('button', { class: 'small secondary', type: 'button', onclick: () => void refresh() }, '刷新')
+      header.append(h('span', { class: 'spacer' }), reload)
+      mount(root, header,
+        h('section', { class: 'card', 'aria-label': '任务进度' },
+          h('strong', { role: 'status' }, stage(task)),
+          latest ? h('span', { class: 'hint mono' }, latest.revision) : null,
+          roleCard(task, 'lead', '主做'), roleCard(task, 'reviewer', '评审')),
+        ...(handoff ? [handoff] : []),
+        h('section', { class: 'card' }, h('h2', {}, '交接记录'),
+          task.history.length ? h('ol', { class: 'task-history' }, ...task.history.map(historyRow)) :
+            h('p', { class: 'hint' }, '暂无交接记录。')))
+    } catch (error) {
+      const line = errorLine()
+      showError(line, error)
+      mount(root, heading('#/tasks', '← 任务', '任务'), line,
+        h('button', { class: 'small secondary', type: 'button', onclick: () => void refresh() }, '重试'))
+    }
+  }
+  void refresh()
+  return root
+}

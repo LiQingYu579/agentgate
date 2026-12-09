@@ -197,6 +197,9 @@ func (s *Server) deliverPush(ctx context.Context, pending pendingPush) {
 		return
 	}
 	target := fmt.Sprintf("/#/term/%d/%s?from=attention", item.HostID, item.Session)
+	if item.TaskID > 0 {
+		target += fmt.Sprintf("&task=%d&role=%s", item.TaskID, item.Role)
+	}
 	topic := endpointID(fmt.Sprintf("%d/%s/%s", item.HostID, item.Session, item.Pane))[:24]
 	payload, _ := json.Marshal(map[string]string{"target": target, "tag": topic})
 	for _, device := range devices {

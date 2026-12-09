@@ -24,6 +24,9 @@ type OpenRequest struct {
 	Owner         int64
 	HostID        int64
 	Name          string // tmux 会话名
+	Identity      string // 任务终端只复用绑定到同一远端会话的连接
+	TaskID        int64
+	Role          string
 	Cols, Rows    int    // 需要新建时的初始尺寸
 	Viewer        string // 浏览器窗口 id
 	SID           string // 上次连接的会话 ID
@@ -76,6 +79,9 @@ func sessionKey(owner, hostID int64, name string) string {
 // Open 找到（或新建）会话并订阅它。
 func (m *Manager) Open(ctx context.Context, req OpenRequest) (*Opened, error) {
 	key := sessionKey(req.Owner, req.HostID, req.Name)
+	if req.Identity != "" {
+		key += "/" + req.Identity
+	}
 	// 最多试三次：遇到"会话刚好结束"或"需要重新 attach"时换一个新的再试。
 	for attempt := 0; attempt < 3; attempt++ {
 		s, err := m.get(ctx, key, req)

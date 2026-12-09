@@ -13,13 +13,22 @@ import (
 // WatchAttention reads the program-status bytes produced by panes. A separate
 // tmux control client keeps status tied to a pane and leaves the user's PTY alone.
 func WatchAttention(ctx context.Context, client *ssh.Client, name string, publish func([]attention.Item)) {
-	defer publish(nil)
 	if !ValidSessionName(name) {
 		return
 	}
+	command := pathPrefix + "exec tmux -C attach-session -f read-only,ignore-size -t " + QuoteShell("="+name)
+	watchAttention(ctx, client, command, publish)
+}
+
+func WatchExistingAttention(ctx context.Context, client *ssh.Client, name, identity string, publish func([]attention.Item)) {
+	watchAttention(ctx, client, ExistingSessionCommand(name, identity, true), publish)
+}
+
+func watchAttention(ctx context.Context, client *ssh.Client, command string, publish func([]attention.Item)) {
+	defer publish(nil)
 	// The interactive attach may still be creating the tmux session.
 	for attempt := 0; attempt < 3 && ctx.Err() == nil; attempt++ {
-		if watchTmux(ctx, client, name, publish) {
+		if watchTmux(ctx, client, command, publish) {
 			return
 		}
 		select {
@@ -30,7 +39,7 @@ func WatchAttention(ctx context.Context, client *ssh.Client, name string, publis
 	}
 }
 
-func watchTmux(ctx context.Context, client *ssh.Client, name string, publish func([]attention.Item)) bool {
+func watchTmux(ctx context.Context, client *ssh.Client, command string, publish func([]attention.Item)) bool {
 	sess, err := client.NewSession()
 	if err != nil {
 		return false
@@ -47,7 +56,6 @@ func watchTmux(ctx context.Context, client *ssh.Client, name string, publish fun
 		return false
 	}
 	sess.Stderr = io.Discard
-	command := pathPrefix + "exec tmux -C attach-session -f read-only,ignore-size -t " + QuoteShell("="+name)
 	if err := sess.Start(command); err != nil {
 		return false
 	}

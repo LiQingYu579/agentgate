@@ -22,6 +22,28 @@ export interface TmuxSession {
   attached: number
   created: number
   valid: boolean
+  identity?: string
+}
+
+export type TaskRole = 'lead' | 'reviewer'
+export type TaskSession = { name: string; identity: string }
+export type TaskEventKind = 'submit' | 'changes_requested' | 'approved'
+
+export interface TaskEvent {
+  id: number
+  kind: TaskEventKind
+  revision: string
+  note: string
+  created_at: number
+}
+
+export interface Task {
+  id: number
+  title: string
+  host_id: number | null
+  lead: TaskSession
+  reviewer: TaskSession
+  latest: TaskEvent | null
 }
 
 export interface Waiting {
@@ -32,6 +54,8 @@ export interface Waiting {
   index: number
   kind: 'permission' | 'question' | 'auth'
   since: string
+  task_id?: number
+  role?: TaskRole
 }
 
 export class ApiError extends Error {
@@ -62,13 +86,19 @@ async function request<T>(method: string, path: string, body?: unknown, signal?:
 }
 
 export const api = {
-  status: () => request<{ setup_needed: boolean; user?: User }>('GET', '/api/status'),
+  status: () => request<{ setup_needed: boolean; user?: User; version?: string }>('GET', '/api/status'),
   setup: (token: string, username: string, password: string) =>
     request<{ user: User }>('POST', '/api/setup', { token, username, password }),
   login: (username: string, password: string) => request<{ user: User }>('POST', '/api/login', { username, password }),
   logout: () => request<{}>('POST', '/api/logout'),
   hosts: () => request<Host[]>('GET', '/api/hosts'),
   attention: (signal: AbortSignal) => request<Waiting[]>('GET', '/api/attention', undefined, signal),
+  tasks: () => request<Task[]>('GET', '/api/tasks'),
+  task: (id: number) => request<Task & { history: TaskEvent[] }>('GET', `/api/tasks/${id}`),
+  createTask: (data: { title: string; host_id: number; lead: TaskSession; reviewer: TaskSession }) =>
+    request<{ id: number }>('POST', '/api/tasks', data),
+  taskEvent: (id: number, data: { after: number; kind: TaskEventKind; revision: string; note: string }) =>
+    request<TaskEvent>('POST', `/api/tasks/${id}/events`, data),
   pushConfig: (signal: AbortSignal) => request<{ enabled: boolean; public_key?: string }>('GET', '/api/push/config', undefined, signal),
   pushStatus: (endpoint: string, signal: AbortSignal) => request<{ active: boolean }>('POST', '/api/push/device', { endpoint }, signal),
   pushEnable: (subscription: PushSubscriptionJSON, signal: AbortSignal) => request<{}>('PUT', '/api/push/device', subscription, signal),
@@ -84,5 +114,6 @@ export const api = {
   }) => request<Host>('POST', '/api/hosts', h),
   deleteHost: (id: number) => request<{}>('DELETE', `/api/hosts/${id}`),
   resetHostKey: (id: number) => request<{}>('DELETE', `/api/hosts/${id}/hostkey`),
-  sessions: (id: number) => request<{ tmux: boolean; sessions: TmuxSession[] }>('GET', `/api/hosts/${id}/sessions`),
+  sessions: (id: number, signal?: AbortSignal) =>
+    request<{ tmux: boolean; sessions: TmuxSession[] }>('GET', `/api/hosts/${id}/sessions`, undefined, signal),
 }

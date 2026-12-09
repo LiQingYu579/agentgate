@@ -9,11 +9,14 @@ import { terminalView } from './terminal'
 import { clearComposerDrafts } from './composer'
 import { attentionView } from './attention'
 import { pushSettings } from './push'
+import { taskDetailView, tasksView } from './tasks'
+import type { TaskTerminal } from './connection'
 
 const app = document.getElementById('app')!
 let me: User | null = null
 let cleanup: (() => void) | null = null // 离开页面时要做的清理（比如关闭终端连接）
 let afterLogin = '#/hosts'
+let version = ''
 
 function go(hash: string) {
   if (location.hash === hash) void route()
@@ -163,6 +166,7 @@ async function hostsView() {
         'header',
         { class: 'top' },
         h('h1', {}, '主机'),
+        h('a', { class: 'task-link', href: '#/tasks' }, '任务'),
         h('span', { class: 'spacer' }),
         h('span', { class: 'hint' }, me?.username || ''),
         h(
@@ -183,6 +187,7 @@ async function hostsView() {
       attention.root,
       list,
       addHostForm(render),
+      version ? h('small', { class: 'hint' }, `AgentGate ${version}`) : null,
     ),
   )
   await render()
@@ -382,14 +387,23 @@ async function hostView(id: number) {
 
 async function termView(id: number, session: string) {
   let name = `主机 ${id}`
-  const back = hashParams().get('from') === 'attention' ? '#/hosts' : `#/host/${id}`
+  const params = hashParams()
+  const taskId = params.get('task')
+  const role = params.get('role')
+  if ((taskId !== null || role !== null) && (!taskId || !/^\d+$/.test(taskId) || (role !== 'lead' && role !== 'reviewer'))) {
+    return go('#/tasks')
+  }
+  const task: TaskTerminal | undefined = taskId && (role === 'lead' || role === 'reviewer') ? { id: taskId, role } : undefined
+  const back = task ? `#/tasks/${task.id}` : params.get('from') === 'attention' ? '#/hosts' : `#/host/${id}`
+  const currentHash = location.hash
   try {
     const host = (await guarded(api.hosts())).find((x) => x.id === id)
     if (host) name = host.name
   } catch {
     return
   }
-  const v = terminalView(id, name, session, () => go(back))
+  if (location.hash !== currentHash) return
+  const v = terminalView(id, name, session, () => go(back), task)
   mount(app, v.root)
   cleanup = v.dispose
 }
@@ -406,6 +420,7 @@ async function route() {
   if (!me) {
     try {
       const st = await api.status()
+      version = st.version ?? ''
       if (st.setup_needed) return setupView()
       me = st.user ?? null
     } catch (e) {
@@ -414,12 +429,14 @@ async function route() {
     }
   }
   if (!me) {
-    if (/^\/term\/\d+\/[A-Za-z0-9_-]{1,64}$/.test(path)) afterLogin = location.hash
+    if (/^\/term\/\d+\/[A-Za-z0-9_-]{1,64}$|^\/tasks(?:\/\d+)?$/.test(path)) afterLogin = location.hash
     return path === '/login' ? loginView() : go('#/login')
   }
   if (path === '/login') return go('#/hosts')
 
   let m: RegExpMatchArray | null
+  if (path === '/tasks') return mount(app, tasksView(guarded, go))
+  if ((m = path.match(/^\/tasks\/(\d+)$/))) return mount(app, taskDetailView(Number(m[1]), guarded))
   if ((m = path.match(/^\/host\/(\d+)$/))) return hostView(Number(m[1]))
   if ((m = path.match(/^\/term\/(\d+)\/([A-Za-z0-9_-]{1,64})$/))) return termView(Number(m[1]), m[2])
   return hostsView()

@@ -22,9 +22,14 @@ import (
 	"github.com/LiQingYu579/agentgate/web"
 )
 
+var version = "dev"
+
 func main() {
 	if len(os.Args) > 1 {
 		switch os.Args[1] {
+		case "version", "--version":
+			fmt.Println(version)
+			return
 		case "genkey":
 			k, err := vault.GenerateKey()
 			if err != nil {
@@ -34,7 +39,7 @@ func main() {
 			return
 		case "serve":
 		default:
-			fmt.Fprintln(os.Stderr, "用法: agentgate [serve|genkey]")
+			fmt.Fprintln(os.Stderr, "用法: agentgate [serve|genkey|version]")
 			os.Exit(2)
 		}
 	}
@@ -92,6 +97,7 @@ func run() error {
 		Static:       web.Dist(),
 		SecureCookie: os.Getenv("AG_SECURE_COOKIE") == "1",
 		IdleTimeout:  idle,
+		Version:      version,
 	})
 
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)

@@ -3,7 +3,7 @@
 import { Terminal } from '@xterm/xterm'
 import { FitAddon } from '@xterm/addon-fit'
 import '@xterm/xterm/css/xterm.css'
-import { TermConnection, type Status } from './connection'
+import { TermConnection, type Status, type TaskTerminal } from './connection'
 import { h } from './dom'
 import { createComposer } from './composer'
 import { createKeybar } from './keybar'
@@ -17,7 +17,7 @@ const STATUS_TEXT: Record<Status, string> = {
   error: '连接失败',
 }
 
-export function terminalView(hostId: number, hostName: string, session: string, onBack: () => void) {
+export function terminalView(hostId: number, hostName: string, session: string, onBack: () => void, task?: TaskTerminal) {
   const statusEl = h('span', { class: 'status', role: 'status' }, STATUS_TEXT.connecting)
   const latencyEl = h('span', { class: 'latency' })
   const retryBtn = h('button', { class: 'small', hidden: true }, '重试')
@@ -78,7 +78,7 @@ export function terminalView(hostId: number, hostName: string, session: string, 
       }
     },
     onLatency: (ms) => (latencyEl.textContent = `${ms} ms`),
-  })
+  }, task)
 
   // 在这个窗口里动手了：如果尺寸不归我管，按我的窗口大小接管。
   const takeOver = () => {
