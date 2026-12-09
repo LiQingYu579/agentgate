@@ -217,6 +217,42 @@ function historyRow(event: TaskEvent) {
     event.review ? reviewResult(event.review) : null)
 }
 
+function dispatchSection(task: TaskDetail, guard: Guard, refresh: () => Promise<void>) {
+  const history = task.dispatches ?? []
+  if (!task.can_dispatch && history.length === 0) return null
+  const last = history[0]
+  let form: HTMLFormElement | null = null
+  if (task.can_dispatch && (!last || last.state === 'failed')) {
+    const note = h('textarea', { rows: 4, required: true, maxLength: 3000 })
+    note.value = last?.note ?? ''
+    const submit = h('button', { type: 'submit' }, '交给主做')
+    const error = errorLine()
+    form = h('form', {},
+      field('任务要求', note),
+      h('p', { class: 'hint' }, '需求和交付命令会一起送到主做 Codex。'),
+      error, h('div', { class: 'task-actions' }, submit))
+    form.addEventListener('submit', async (event) => {
+      event.preventDefault()
+      if (submit.disabled) return
+      if (!note.value.trim()) return showError(error, '请填写任务要求。')
+      error.hidden = true
+      submit.disabled = true
+      try {
+        await guard(api.dispatchTask(task.id, note.value.trim()))
+        await refresh()
+      } catch (err) {
+        submit.disabled = false
+        showError(error, err)
+      }
+    })
+  }
+  return h('section', { class: 'card', 'aria-label': '主做派工' }, h('h2', {}, '主做派工'), form,
+    history.length ? h('ol', { class: 'task-history' }, ...history.map((attempt) =>
+      h('li', {},
+        h('strong', { role: 'status' }, deliveryStatus(attempt)),
+        h('p', { class: 'task-note' }, attempt.note)))) : null)
+}
+
 function leadHandoff(task: TaskDetail) {
   if (!task.handoff_command && !task.handoffs?.length) return null
   const command = task.handoff_command
@@ -251,8 +287,10 @@ export function taskDetailView(id: number, guard: Guard) {
       const task = await guard(api.task(id))
       const latest = task.latest
       const active = task.handoffs?.find((job) => job.state === 'queued' || job.state === 'running')
+      const dispatch = task.dispatches?.[0]
       const shouldPoll = task.handoff_command || active || reviewPending(latest?.review) ||
-        latest?.delivery?.state === 'pending' || latest?.delivery?.state === 'sending'
+        latest?.delivery?.state === 'pending' || latest?.delivery?.state === 'sending' ||
+        dispatch?.state === 'pending' || dispatch?.state === 'sending'
       if (shouldPoll) {
         timer = setTimeout(() => { if (root.isConnected) void refresh() }, 3000)
       }
@@ -266,13 +304,16 @@ export function taskDetailView(id: number, guard: Guard) {
         lastRound = round
       }
       const automatic = leadHandoff(task)
+      const assignment = dispatchSection(task, guard, refresh)
       const reload = h('button', { class: 'small secondary', type: 'button', onclick: () => void refresh() }, '刷新')
       header.append(h('span', { class: 'spacer' }), reload)
       mount(root, header,
         h('section', { class: 'card', 'aria-label': '任务进度' },
-          h('strong', { role: 'status' }, active ? handoffText[active.state] : stage(task)),
+          h('strong', { role: 'status' }, active ? handoffText[active.state] :
+            !latest && dispatch?.state === 'sent' ? '等主做交付' : stage(task)),
           latest ? h('span', { class: 'hint mono' }, latest.revision) : null,
           roleCard(task, 'lead', '主做'), roleCard(task, 'reviewer', '评审')),
+        ...(assignment ? [assignment] : []),
         ...(automatic ? [automatic] : []),
         ...(manualForm ? [manualForm] : []),
         h('section', { class: 'card' }, h('h2', {}, '交接记录'),

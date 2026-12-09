@@ -38,27 +38,19 @@ func (s *Server) RunDeliveries(ctx context.Context) {
 func (s *Server) deliver(ctx context.Context, job store.DeliveryJob) {
 	deadline, cancel := context.WithTimeout(ctx, 8*time.Second)
 	defer cancel()
-	target, err := s.cfg.Relay.Resolve(deadline, job.Lead.Name, job.Lead.Identity)
 	state, detail, turn := "pending", "等待原主做对话接回", ""
 	from := "pending"
-	if err == nil && target.Thread == job.Thread {
-		repo := ""
-		if s.cfg.Reviewer != nil && s.cfg.ReviewOwner == s.cfg.RelayOwner {
-			repo = fmt.Sprintf("本任务配置的评审仓库为 %s。\n", s.cfg.Reviewer.Repo)
-		}
-		message := fmt.Sprintf("AgentGate 评审发回修改。\n被评审的 Git 提交 %s。\n%s先核对仓库和提交，再按意见修改并运行相关测试。报告实际结果和新提交。\n\n评审意见\n%s",
-			job.Revision, repo, job.Note)
-		if s.cfg.HandoffPlan != nil {
-			message += "\n\n如果本轮确实修改并创建了新提交，完成后运行以下交付命令。AgentGate 将自测该提交并派发复核。\n" + s.handoffCommand(job.TaskID, job.EventID, job.Lead.Identity)
-		}
-		state, detail, turn = s.cfg.Relay.Deliver(deadline, target, message, func() bool {
+	if job.Dispatch && (s.cfg.HandoffPlan == nil || s.cfg.Reviewer == nil || job.Repo != s.cfg.Reviewer.Repo) {
+		state, detail = "failed", "派工仓库配置已变化，请核对任务后重新派工"
+	} else if target, err := s.cfg.Relay.Resolve(deadline, job.Lead.Name, job.Lead.Identity); err == nil && target.Thread == job.Thread {
+		state, detail, turn = s.cfg.Relay.Deliver(deadline, target, s.deliveryPrompt(job), job.Repo, func() bool {
 			current, err := s.cfg.Relay.Resolve(deadline, job.Lead.Name, job.Lead.Identity)
 			if err != nil || current != target {
 				return false
 			}
-			claimed, err := s.store.SetDelivery(deadline, job.EventID, "pending", "sending", "", "")
+			claimed, err := s.store.SetDelivery(deadline, job, "pending", "sending", "", "")
 			if err != nil {
-				s.log.Printf("无法认领投递 %d: %v", job.EventID, err)
+				s.log.Printf("无法认领任务 %d 的投递: %v", job.TaskID, err)
 			}
 			if claimed {
 				from = "sending"
@@ -71,7 +63,24 @@ func (s *Server) deliver(ctx context.Context, job store.DeliveryJob) {
 	}
 	save, stop := context.WithTimeout(context.Background(), 5*time.Second)
 	defer stop()
-	if _, err := s.store.SetDelivery(save, job.EventID, from, state, detail, turn); err != nil {
-		s.log.Printf("无法保存投递 %d: %v", job.EventID, err)
+	if _, err := s.store.SetDelivery(save, job, from, state, detail, turn); err != nil {
+		s.log.Printf("无法保存任务 %d 的投递: %v", job.TaskID, err)
 	}
+}
+
+func (s *Server) deliveryPrompt(job store.DeliveryJob) string {
+	if job.Dispatch {
+		return fmt.Sprintf("AgentGate 主做任务 %d「%s」。\n工作仓库 %s。请在此仓库完成下面的要求。\n\n任务要求\n%s\n\n完成代码改动、自测并创建本地 Git 提交后，运行以下交付命令。AgentGate 将检查这个提交并交给独立评审。\n%s",
+			job.TaskID, job.Title, job.Repo, job.Note, s.handoffCommand(job.TaskID, 0, job.Lead.Identity))
+	}
+	repo := ""
+	if s.cfg.Reviewer != nil && s.cfg.ReviewOwner == s.cfg.RelayOwner {
+		repo = fmt.Sprintf("本任务配置的评审仓库为 %s。\n", s.cfg.Reviewer.Repo)
+	}
+	message := fmt.Sprintf("AgentGate 评审发回修改。\n被评审的 Git 提交 %s。\n%s先核对仓库和提交，再按意见修改并运行相关测试。报告实际结果和新提交。\n\n评审意见\n%s",
+		job.Revision, repo, job.Note)
+	if s.cfg.HandoffPlan != nil {
+		message += "\n\n如果本轮确实修改并创建了新提交，完成后运行以下交付命令。AgentGate 将自测该提交并派发复核。\n" + s.handoffCommand(job.TaskID, job.ID, job.Lead.Identity)
+	}
+	return message
 }

@@ -116,6 +116,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("POST /api/tasks", s.requireUser(s.handleCreateTask))
 	mux.HandleFunc("GET /api/tasks/{id}", s.requireUser(s.handleGetTask))
 	mux.HandleFunc("POST /api/tasks/{id}/events", s.requireUser(s.handleTaskEvent))
+	mux.HandleFunc("POST /api/tasks/{id}/dispatch", s.requireUser(s.handleTaskDispatch))
 	mux.HandleFunc("GET /api/push/config", s.requireUser(s.handlePushConfig))
 	mux.HandleFunc("PUT /api/push/device", s.requireUser(s.handlePushDevice))
 	mux.HandleFunc("POST /api/push/device", s.requireUser(s.handlePushDevice))

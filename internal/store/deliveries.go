@@ -14,32 +14,45 @@ type TaskDelivery struct {
 }
 
 type DeliveryJob struct {
-	EventID, TaskID        int64
-	Lead                   TaskSession
-	Thread, Revision, Note string
+	ID, TaskID                          int64
+	Dispatch                            bool
+	Lead                                TaskSession
+	Title, Thread, Repo, Revision, Note string
 }
 
 func (s *Store) NextDelivery(ctx context.Context, owner, host int64) (DeliveryJob, error) {
 	var job DeliveryJob
 	err := s.db.QueryRowContext(ctx, `
-		SELECT e.id, t.id, t.lead_name, t.lead_identity, d.thread, e.revision, e.note
-		FROM task_deliveries d JOIN task_events e ON d.event_id = e.id
-		JOIN tasks t ON e.task_id = t.id
-		WHERE t.user_id = ? AND t.host_id = ? AND d.state = 'pending'
-			AND d.checked_at < ?
-			AND NOT EXISTS (SELECT 1 FROM task_events newer WHERE newer.task_id = t.id AND newer.id > e.id)
-		ORDER BY d.checked_at, e.id LIMIT 1`, owner, host, time.Now().Add(-3*time.Second).Unix()).
-		Scan(&job.EventID, &job.TaskID, &job.Lead.Name, &job.Lead.Identity, &job.Thread, &job.Revision, &job.Note)
+		WITH pending(id, task_id, dispatch, thread, repo, revision, note, checked_at, created_at) AS (
+			SELECT e.id, e.task_id, 0, d.thread, '', e.revision, e.note, d.checked_at, e.created_at
+			FROM task_deliveries d JOIN task_events e ON e.id = d.event_id
+			WHERE d.state = 'pending' AND NOT EXISTS (
+				SELECT 1 FROM task_events newer WHERE newer.task_id = e.task_id AND newer.id > e.id)
+			UNION ALL
+			SELECT d.id, d.task_id, 1, d.thread, d.repo, '', d.note, d.checked_at, d.created_at
+			FROM task_dispatches d WHERE d.state = 'pending' AND NOT EXISTS (
+				SELECT 1 FROM task_events e WHERE e.task_id = d.task_id)
+		)
+		SELECT d.id, t.id, d.dispatch, t.lead_name, t.lead_identity, t.title, d.thread, d.repo, d.revision, d.note
+		FROM pending d JOIN tasks t ON d.task_id = t.id
+		WHERE t.user_id = ? AND t.host_id = ? AND d.checked_at < ?
+		ORDER BY d.checked_at, d.created_at, d.dispatch, d.id LIMIT 1`, owner, host, time.Now().Add(-3*time.Second).Unix()).
+		Scan(&job.ID, &job.TaskID, &job.Dispatch, &job.Lead.Name, &job.Lead.Identity, &job.Title,
+			&job.Thread, &job.Repo, &job.Revision, &job.Note)
 	if errors.Is(err, sql.ErrNoRows) {
 		err = ErrNotFound
 	}
 	return job, err
 }
 
-func (s *Store) SetDelivery(ctx context.Context, event int64, from, state, detail, turn string) (bool, error) {
-	row, err := s.db.ExecContext(ctx, `
-		UPDATE task_deliveries SET state = ?, detail = ?, turn = ?, checked_at = ?
-		WHERE event_id = ? AND state = ?`, state, detail, turn, time.Now().Unix(), event, from)
+func (s *Store) SetDelivery(ctx context.Context, job DeliveryJob, from, state, detail, turn string) (bool, error) {
+	query := `UPDATE task_deliveries SET state = ?, detail = ?, turn = ?, checked_at = ?
+		WHERE event_id = ? AND state = ?`
+	if job.Dispatch {
+		query = `UPDATE task_dispatches SET state = ?, detail = ?, turn = ?, checked_at = ?
+			WHERE id = ? AND state = ?`
+	}
+	row, err := s.db.ExecContext(ctx, query, state, detail, turn, time.Now().Unix(), job.ID, from)
 	if err != nil {
 		return false, err
 	}
@@ -49,6 +62,11 @@ func (s *Store) SetDelivery(ctx context.Context, event int64, from, state, detai
 
 func (s *Store) RecoverDeliveries(ctx context.Context) error {
 	_, err := s.db.ExecContext(ctx, `UPDATE task_deliveries SET state = 'unknown',
+		detail = '网关在等待回执时停止，请检查原对话' WHERE state = 'sending'`)
+	if err != nil {
+		return err
+	}
+	_, err = s.db.ExecContext(ctx, `UPDATE task_dispatches SET state = 'unknown',
 		detail = '网关在等待回执时停止，请检查原对话' WHERE state = 'sending'`)
 	return err
 }

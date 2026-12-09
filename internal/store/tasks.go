@@ -44,6 +44,21 @@ CREATE TABLE IF NOT EXISTS task_deliveries (
 	turn TEXT NOT NULL DEFAULT '',
 	checked_at INTEGER NOT NULL DEFAULT 0
 );
+CREATE TABLE IF NOT EXISTS task_dispatches (
+	id INTEGER PRIMARY KEY AUTOINCREMENT,
+	task_id INTEGER NOT NULL REFERENCES tasks(id) ON DELETE CASCADE,
+	thread TEXT NOT NULL,
+	repo TEXT NOT NULL,
+	note TEXT NOT NULL,
+	state TEXT NOT NULL CHECK (state IN ('pending', 'sending', 'sent', 'failed', 'unknown', 'superseded')),
+	detail TEXT NOT NULL DEFAULT '',
+	turn TEXT NOT NULL DEFAULT '',
+	checked_at INTEGER NOT NULL DEFAULT 0,
+	created_at INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS task_dispatches_task ON task_dispatches(task_id, id);
+CREATE UNIQUE INDEX IF NOT EXISTS task_dispatches_active ON task_dispatches(task_id)
+	WHERE state IN ('pending', 'sending', 'sent', 'unknown');
 CREATE TABLE IF NOT EXISTS task_handoffs (
 	id INTEGER PRIMARY KEY AUTOINCREMENT,
 	task_id INTEGER NOT NULL REFERENCES tasks(id) ON DELETE CASCADE,
@@ -213,6 +228,11 @@ func appendTaskEvent(ctx context.Context, tx *sql.Tx, owner, id, after int64, ev
 	case "submit":
 		if (previous.Kind != "" && previous.Kind != "changes_requested") || event.Revision == previous.Revision {
 			return TaskEvent{}, ErrTaskConflict
+		}
+		if previous.ID == 0 {
+			if err := endPendingDispatch(ctx, tx, id); err != nil {
+				return TaskEvent{}, err
+			}
 		}
 		if previous.ID != 0 {
 			var state string

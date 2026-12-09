@@ -34,6 +34,11 @@ export interface TaskDelivery {
   turn?: string
 }
 
+export interface TaskDispatch extends TaskDelivery {
+  id: number
+  note: string
+}
+
 export interface TaskReview {
   state: 'queued' | 'running' | 'completed' | 'failed'
   result?: string
@@ -75,6 +80,8 @@ export interface TaskDetail extends Task {
   can_relay?: boolean
   handoff_command?: string
   handoffs?: TaskHandoff[]
+  can_dispatch?: boolean
+  dispatches?: TaskDispatch[]
 }
 
 export interface Waiting {
@@ -126,6 +133,7 @@ export const api = {
   attention: (signal: AbortSignal) => request<Waiting[]>('GET', '/api/attention', undefined, signal),
   tasks: () => request<Task[]>('GET', '/api/tasks'),
   task: (id: number) => request<TaskDetail>('GET', `/api/tasks/${id}`),
+  dispatchTask: (id: number, note: string) => request<{ id: number }>('POST', `/api/tasks/${id}/dispatch`, { note }),
   createTask: (data: { title: string; host_id: number; lead: TaskSession; reviewer: TaskSession }) =>
     request<{ id: number }>('POST', '/api/tasks', data),
   taskEvent: (id: number, data: { after: number; kind: TaskEventKind; revision: string; note: string; automatic?: boolean; deliver?: boolean }) =>

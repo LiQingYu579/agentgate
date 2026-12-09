@@ -1,0 +1,105 @@
+package store
+
+import (
+	"context"
+	"errors"
+	"strings"
+	"testing"
+)
+
+func TestDispatchUsesDeliveryQueueAndDoesNotResendUnknownTurn(t *testing.T) {
+	ctx := context.Background()
+	s := openTest(t)
+	owner, err := s.CreateUser(ctx, "owner", "hash")
+	if err != nil {
+		t.Fatal(err)
+	}
+	host, err := s.CreateHost(ctx, &Host{UserID: owner, Name: "vm", Address: "localhost", Port: 22, Username: "ubuntu", AuthType: "password"},
+		func(int64) ([]byte, error) { return []byte("sealed"), nil })
+	if err != nil {
+		t.Fatal(err)
+	}
+	task, err := s.CreateTask(ctx, owner, host, "test dispatch", TaskSession{Name: "lead"}, TaskSession{Name: "review"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	queue := func() int64 {
+		t.Helper()
+		id, err := s.QueueDispatch(ctx, owner, host, task, "thread", "/checkout", "implement the task")
+		if err != nil {
+			t.Fatal(err)
+		}
+		return id
+	}
+	id := queue()
+	if queue() != id {
+		t.Fatal("duplicate request created another dispatch")
+	}
+	if _, err := s.NextDelivery(ctx, owner+1, host); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("dispatch crossed account: %v", err)
+	}
+	job, err := s.NextDelivery(ctx, owner, host)
+	if err != nil || !job.Dispatch || job.ID != id || job.TaskID != task || job.Repo != "/checkout" {
+		t.Fatalf("wrong dispatch: %+v %v", job, err)
+	}
+	if claimed, err := s.SetDelivery(ctx, job, "pending", "sending", "", ""); err != nil || !claimed {
+		t.Fatalf("failed to claim dispatch: %v", err)
+	}
+	if err := s.RecoverDeliveries(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.NextDelivery(ctx, owner, host); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("unknown receipt was retried: %v", err)
+	}
+	if queue() != id {
+		t.Fatal("unknown receipt was assigned another dispatch")
+	}
+	if _, err := s.QueueDispatch(ctx, owner, host, task, "thread", "/checkout", "different note"); !errors.Is(err, ErrTaskConflict) {
+		t.Fatalf("dispatch overwrote a possibly received task: %v", err)
+	}
+	history, err := s.TaskDispatches(ctx, owner, task)
+	if err != nil || len(history) != 1 || history[0].State != "unknown" {
+		t.Fatalf("missing unknown receipt: %+v %v", history, err)
+	}
+}
+
+func TestManualSubmissionSupersedesPendingDispatchAndPreservesFeedback(t *testing.T) {
+	ctx := context.Background()
+	s := openTest(t)
+	owner, err := s.CreateUser(ctx, "owner", "hash")
+	if err != nil {
+		t.Fatal(err)
+	}
+	host, err := s.CreateHost(ctx, &Host{UserID: owner, Name: "vm", Address: "localhost", Port: 22, Username: "ubuntu", AuthType: "password"},
+		func(int64) ([]byte, error) { return []byte("sealed"), nil })
+	if err != nil {
+		t.Fatal(err)
+	}
+	task, err := s.CreateTask(ctx, owner, host, "test dispatch", TaskSession{Name: "lead"}, TaskSession{Name: "review"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = s.QueueDispatch(ctx, owner, host, task, "thread", "/checkout", "implement the task")
+	if err != nil {
+		t.Fatal(err)
+	}
+	pending, err := s.NextDelivery(ctx, owner, host)
+	if err != nil {
+		t.Fatal(err)
+	}
+	event, err := s.AppendTaskEvent(ctx, owner, task, 0, TaskEvent{Kind: "submit", Revision: strings.Repeat("a", 40)}, "", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if claimed, err := s.SetDelivery(ctx, pending, "pending", "sending", "", ""); err != nil || claimed {
+		t.Fatalf("stale assignment was sent after manual submission: %v", err)
+	}
+	feedback, err := s.AppendTaskEvent(ctx, owner, task, event.ID, TaskEvent{Kind: "changes_requested", Note: "revise"}, "", "thread")
+	if err != nil {
+		t.Fatal(err)
+	}
+	job, err := s.NextDelivery(ctx, owner, host)
+	if err != nil || job.Dispatch || job.ID != feedback.ID || job.Revision != event.Revision {
+		t.Fatalf("feedback delivery changed: %+v %v", job, err)
+	}
+}

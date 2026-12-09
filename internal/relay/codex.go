@@ -130,7 +130,7 @@ type client struct {
 
 // Deliver probes the connected daemon before claiming a send. Once turn/start
 // is attempted, losing the receipt is ambiguous and must never retry silently.
-func (r Local) Deliver(ctx context.Context, target Target, message string, claim func() bool) (state, detail, turn string) {
+func (r Local) Deliver(ctx context.Context, target Target, message, workdir string, claim func() bool) (state, detail, turn string) {
 	if target.socket == "" {
 		return "pending", "等待主做接入 Codex 后台", ""
 	}
@@ -167,10 +167,14 @@ func (r Local) Deliver(ctx context.Context, target Target, message string, claim
 	var receipt struct {
 		Turn struct{ ID string } `json:"turn"`
 	}
-	err = c.call("turn/start", map[string]any{
+	params := map[string]any{
 		"threadId": target.Thread,
 		"input":    []map[string]any{{"type": "text", "text": message, "text_elements": []string{}}},
-	}, &receipt)
+	}
+	if workdir != "" {
+		params["cwd"] = workdir
+	}
+	err = c.call("turn/start", params, &receipt)
 	var rejected rpcError
 	if errors.As(err, &rejected) {
 		return "failed", "Codex 拒绝接收，请核对主做终端", ""

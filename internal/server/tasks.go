@@ -110,6 +110,11 @@ func (s *Server) handleGetTask(w http.ResponseWriter, r *http.Request, u *store.
 		s.internalError(w, err)
 		return
 	}
+	dispatches, err := s.store.TaskDispatches(r.Context(), u.ID, id)
+	if err != nil {
+		s.internalError(w, err)
+		return
+	}
 	var command string
 	if s.canHandoff(u.ID, task) {
 		switch {
@@ -125,12 +130,58 @@ func (s *Server) handleGetTask(w http.ResponseWriter, r *http.Request, u *store.
 	}
 	writeJSON(w, http.StatusOK, struct {
 		store.Task
-		History        []store.TaskEvent   `json:"history"`
-		ReviewRepo     string              `json:"review_repo,omitempty"`
-		CanRelay       bool                `json:"can_relay,omitempty"`
-		HandoffCommand string              `json:"handoff_command,omitempty"`
-		Handoffs       []store.TaskHandoff `json:"handoffs,omitempty"`
-	}{task, history, reviewRepo, s.canRelay(u.ID, task), command, handoffs})
+		History        []store.TaskEvent    `json:"history"`
+		ReviewRepo     string               `json:"review_repo,omitempty"`
+		CanRelay       bool                 `json:"can_relay,omitempty"`
+		HandoffCommand string               `json:"handoff_command,omitempty"`
+		Handoffs       []store.TaskHandoff  `json:"handoffs,omitempty"`
+		CanDispatch    bool                 `json:"can_dispatch,omitempty"`
+		Dispatches     []store.TaskDispatch `json:"dispatches,omitempty"`
+	}{task, history, reviewRepo, s.canRelay(u.ID, task), command, handoffs, command != "" && task.Latest == nil, dispatches})
+}
+
+func (s *Server) handleTaskDispatch(w http.ResponseWriter, r *http.Request, u *store.User) {
+	id, ok := pathID(w, r)
+	if !ok {
+		return
+	}
+	var req struct {
+		Note string `json:"note"`
+	}
+	if !readJSON(w, r, &req) {
+		return
+	}
+	req.Note = strings.TrimSpace(req.Note)
+	if req.Note == "" || utf8.RuneCountInString(req.Note) > 3000 {
+		writeErr(w, http.StatusBadRequest, "请填写任务要求，最多 3000 个字符")
+		return
+	}
+	task, err := s.store.GetTask(r.Context(), u.ID, id)
+	if err != nil {
+		s.writeTaskError(w, err)
+		return
+	}
+	if !s.canHandoff(u.ID, task) {
+		writeErr(w, http.StatusForbidden, "当前任务未启用网页派工")
+		return
+	}
+	ctx, cancel := context.WithTimeout(r.Context(), 3*time.Second)
+	defer cancel()
+	target, err := s.cfg.Relay.Resolve(ctx, task.Lead.Name, task.Lead.Identity)
+	if err != nil {
+		writeErr(w, http.StatusConflict, err.Error())
+		return
+	}
+	dispatch, err := s.store.QueueDispatch(ctx, u.ID, s.cfg.RelayHost, id, target.Thread, s.cfg.Reviewer.Repo, req.Note)
+	if errors.Is(err, store.ErrTaskConflict) {
+		writeErr(w, http.StatusConflict, "任务已有交付或派工记录，请刷新查看")
+		return
+	}
+	if err != nil {
+		s.writeTaskError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusAccepted, map[string]int64{"id": dispatch})
 }
 
 func (s *Server) handleTaskEvent(w http.ResponseWriter, r *http.Request, u *store.User) {
