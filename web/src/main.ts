@@ -394,7 +394,11 @@ async function termView(id: number, session: string) {
     return go('#/tasks')
   }
   const task: TaskTerminal | undefined = taskId && (role === 'lead' || role === 'reviewer') ? { id: taskId, role } : undefined
-  const back = task ? `#/tasks/${task.id}` : params.get('from') === 'attention' ? '#/hosts' : `#/host/${id}`
+  const from = params.get('from')
+  let back = `#/host/${id}`
+  if (from === 'attention') back = '#/hosts'
+  if (from === 'tasks') back = '#/tasks'
+  if (task) back = `#/tasks/${task.id}`
   const currentHash = location.hash
   try {
     const host = (await guarded(api.hosts())).find((x) => x.id === id)

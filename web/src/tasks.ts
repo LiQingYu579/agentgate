@@ -59,6 +59,7 @@ function newTaskForm(hosts: Host[], guard: Guard, go: (hash: string) => void) {
   const reviewer = h('select', { required: true })
   const err = errorLine()
   const help = h('p', { class: 'hint', role: 'status' })
+  const existing = h('div', { class: 'task-actions', 'aria-label': '现有终端' })
   const submit = h('button', { type: 'submit', disabled: true }, '创建任务')
   const reload = h('button', { class: 'small secondary', type: 'button' }, '刷新会话')
   let sessions: TaskSession[] = []
@@ -72,6 +73,7 @@ function newTaskForm(hosts: Host[], guard: Guard, go: (hash: string) => void) {
     lead.disabled = reviewer.disabled = submit.disabled = true
     mount(lead)
     mount(reviewer)
+    mount(existing)
     err.hidden = true
     help.textContent = '正在读取现有 tmux 会话…'
     try {
@@ -82,8 +84,18 @@ function newTaskForm(hosts: Host[], guard: Guard, go: (hash: string) => void) {
         mount(picker, h('option', { value: '' }, '选择会话'),
           ...sessions.map((session) => h('option', { value: session.identity }, session.name)))
       }
-      lead.disabled = reviewer.disabled = submit.disabled = sessions.length < 2
-      help.textContent = sessions.length < 2 ? '请先在这台主机打开两个 tmux 会话，再刷新列表。' : ''
+      lead.disabled = reviewer.disabled = sessions.length === 0
+      submit.disabled = sessions.length < 2
+      if (sessions.length < 2) {
+        help.textContent = sessions.length === 1
+          ? '当前有 1 个可用会话，可以直接接回。要创建评审任务，再开一个会话。'
+          : '当前没有可绑定的会话。请先在主机页打开两个 tmux 会话。'
+        mount(existing, ...result.sessions.filter((session) => session.valid).map((session) =>
+          h('a', { class: 'task-link', href: `#/term/${host.value}/${encodeURIComponent(session.name)}?from=tasks` }, `接回 ${session.name}`)),
+          h('a', { class: 'task-link', href: `#/host/${host.value}` }, '打开主机会话列表'))
+      } else {
+        help.textContent = ''
+      }
     } catch (error) {
       if (signal.aborted) return
       help.textContent = ''
@@ -93,7 +105,7 @@ function newTaskForm(hosts: Host[], guard: Guard, go: (hash: string) => void) {
   host.addEventListener('change', listSessions)
   reload.addEventListener('click', listSessions)
   const form = h('form', { class: 'card' }, h('h2', {}, '新建任务'), field('任务名称', title), field('主机', host),
-    field('主做会话', lead), field('评审会话', reviewer), help, err,
+    field('主做会话', lead), field('评审会话', reviewer), help, existing, err,
     h('div', { class: 'task-actions' }, submit, reload))
   form.addEventListener('submit', async (event) => {
     event.preventDefault()
