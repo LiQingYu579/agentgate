@@ -29,12 +29,20 @@ export type TaskRole = 'lead' | 'reviewer'
 export type TaskSession = { name: string; identity: string }
 export type TaskEventKind = 'submit' | 'changes_requested' | 'approved'
 
+export interface TaskReview {
+  state: 'queued' | 'running' | 'completed' | 'failed'
+  result?: string
+  commands?: { command: string; exit_code: number }[]
+  error?: string
+}
+
 export interface TaskEvent {
   id: number
   kind: TaskEventKind
   revision: string
   note: string
   created_at: number
+  review?: TaskReview
 }
 
 export interface Task {
@@ -94,10 +102,10 @@ export const api = {
   hosts: () => request<Host[]>('GET', '/api/hosts'),
   attention: (signal: AbortSignal) => request<Waiting[]>('GET', '/api/attention', undefined, signal),
   tasks: () => request<Task[]>('GET', '/api/tasks'),
-  task: (id: number) => request<Task & { history: TaskEvent[] }>('GET', `/api/tasks/${id}`),
+  task: (id: number) => request<Task & { history: TaskEvent[]; review_repo?: string }>('GET', `/api/tasks/${id}`),
   createTask: (data: { title: string; host_id: number; lead: TaskSession; reviewer: TaskSession }) =>
     request<{ id: number }>('POST', '/api/tasks', data),
-  taskEvent: (id: number, data: { after: number; kind: TaskEventKind; revision: string; note: string }) =>
+  taskEvent: (id: number, data: { after: number; kind: TaskEventKind; revision: string; note: string; automatic?: boolean }) =>
     request<TaskEvent>('POST', `/api/tasks/${id}/events`, data),
   pushConfig: (signal: AbortSignal) => request<{ enabled: boolean; public_key?: string }>('GET', '/api/push/config', undefined, signal),
   pushStatus: (endpoint: string, signal: AbortSignal) => request<{ active: boolean }>('POST', '/api/push/device', { endpoint }, signal),

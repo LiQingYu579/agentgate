@@ -1,4 +1,4 @@
-import { api, type Host, type Task, type TaskEvent, type TaskEventKind, type TaskRole, type TaskSession } from './api'
+import { api, type Host, type Task, type TaskEvent, type TaskEventKind, type TaskReview, type TaskRole, type TaskSession } from './api'
 import { h, mount } from './dom'
 
 type Guard = <T>(request: Promise<T>) => Promise<T>
@@ -9,9 +9,17 @@ const eventText: Record<TaskEventKind, string> = {
   approved: '评审通过',
 }
 
+const reviewText: Record<TaskReview['state'], string> = {
+  queued: '自动评审排队中', running: '自动评审中', completed: '自动评审结果待确认', failed: '自动评审未完成',
+}
+
+function reviewPending(review?: TaskReview) {
+  return review?.state === 'queued' || review?.state === 'running'
+}
+
 function stage(task: Task): string {
   switch (task.latest?.kind) {
-    case 'submit': return '等评审'
+    case 'submit': return task.latest.review ? reviewText[task.latest.review.state] : '等评审'
     case 'changes_requested': return '等主做修改'
     case 'approved': return '评审通过'
     default: return '等主做提交'
@@ -135,8 +143,8 @@ function roleCard(task: Task, role: TaskRole, text: string) {
     task.host_id ? h('a', { href, class: 'task-link' }, `打开${text}终端`) : h('span', { class: 'hint' }, '主机已删除'))
 }
 
-function handoffForm(task: Task, guard: Guard, refresh: () => Promise<void>) {
-  if (task.latest?.kind === 'approved') return null
+function handoffForm(task: Task, guard: Guard, refresh: () => Promise<void>, reviewRepo?: string) {
+  if (task.latest?.kind === 'approved' || reviewPending(task.latest?.review)) return null
   const reviewing = task.latest?.kind === 'submit'
   const rev = h('input', { required: !reviewing, maxLength: 64, spellcheck: false, autocomplete: 'off', class: 'mono',
     pattern: '[a-fA-F0-9]{40}|[a-fA-F0-9]{64}', placeholder: '在仓库里运行 git rev-parse HEAD' })
@@ -144,21 +152,26 @@ function handoffForm(task: Task, guard: Guard, refresh: () => Promise<void>) {
   const err = errorLine()
   const actions: TaskEventKind[] = reviewing ? ['changes_requested', 'approved'] : ['submit']
   const buttons = actions.map((kind) => h('button', { type: 'submit', value: kind }, eventText[kind]))
+  if (!reviewing && reviewRepo) {
+    buttons.push(h('button', { type: 'submit', value: 'auto_submit' }, '提交并自动评审'))
+  }
   const form = h('form', { class: 'card' }, h('h2', {}, reviewing ? '记录评审结果' : '交给评审'),
     reviewing ? null : field('完整 Git 提交号', rev),
     field(reviewing ? '评审意见（通过时可留空）' : '改动与验证说明', note), err,
+    !reviewing && reviewRepo ? h('p', { class: 'hint' }, `自动评审仓库 ${reviewRepo} · Codex 将检查指定提交`) : null,
     h('div', { class: 'task-actions' }, ...buttons))
   form.addEventListener('submit', async (event) => {
     event.preventDefault()
     if (buttons.some((button) => button.disabled)) return
     err.hidden = true
-    const kind = (event.submitter as HTMLButtonElement | null)?.value as TaskEventKind
+    const value = (event.submitter as HTMLButtonElement | null)?.value
+    const kind = (value === 'auto_submit' ? 'submit' : value) as TaskEventKind
     if (!actions.includes(kind)) return
     if (kind !== 'approved' && !note.value.trim()) return showError(err, '请填写交付或评审说明。')
     buttons.forEach((button) => { button.disabled = true })
     try {
       await guard(api.taskEvent(task.id, { after: task.latest?.id ?? 0,
-        kind, revision: reviewing ? '' : rev.value.trim(), note: note.value.trim() }))
+        kind, revision: reviewing ? '' : rev.value.trim(), note: note.value.trim(), automatic: value === 'auto_submit' }))
       await refresh()
     } catch (error) {
       buttons.forEach((button) => { button.disabled = false })
@@ -168,22 +181,37 @@ function handoffForm(task: Task, guard: Guard, refresh: () => Promise<void>) {
   return form
 }
 
+function reviewResult(review: TaskReview) {
+  const title = review.state === 'completed' ? '自动评审报告' : reviewText[review.state]
+  return h('div', { class: 'task-review' }, h('strong', {}, title),
+    review.result ? h('p', { class: 'task-note' }, review.result) : null,
+    review.error ? h('p', { class: 'error' }, review.error) : null,
+    review.commands?.length ? h('details', {}, h('summary', {}, '实际命令及退出码'),
+      h('ul', {}, ...review.commands.map((entry) => h('li', { class: 'mono' }, `${entry.exit_code} · ${entry.command}`)))) : null)
+}
+
 function historyRow(event: TaskEvent) {
   return h('li', {}, h('strong', {}, eventText[event.kind]), ' · ',
     h('time', { class: 'hint', dateTime: new Date(event.created_at * 1000).toISOString() },
       new Date(event.created_at * 1000).toLocaleString()),
     h('div', { class: 'hint mono' }, event.revision),
-    event.note ? h('p', { class: 'task-note' }, event.note) : null)
+    event.note ? h('p', { class: 'task-note' }, event.note) : null,
+    event.review ? reviewResult(event.review) : null)
 }
 
 export function taskDetailView(id: number, guard: Guard) {
   const root = h('div', { class: 'page' }, heading('#/tasks', '← 任务', '正在加载…'))
+  let timer: ReturnType<typeof setTimeout> | undefined
+  let loading = false
   const refresh = async () => {
+    if (loading) return
+    loading = true
+    clearTimeout(timer)
     try {
       const task = await guard(api.task(id))
       const latest = task.latest
       const header = heading('#/tasks', '← 任务', task.title)
-      const handoff = handoffForm(task, guard, refresh)
+      const handoff = handoffForm(task, guard, refresh, task.review_repo)
       const reload = h('button', { class: 'small secondary', type: 'button', onclick: () => void refresh() }, '刷新')
       header.append(h('span', { class: 'spacer' }), reload)
       mount(root, header,
@@ -195,11 +223,16 @@ export function taskDetailView(id: number, guard: Guard) {
         h('section', { class: 'card' }, h('h2', {}, '交接记录'),
           task.history.length ? h('ol', { class: 'task-history' }, ...task.history.map(historyRow)) :
             h('p', { class: 'hint' }, '暂无交接记录。')))
+      if (reviewPending(latest?.review)) {
+        timer = setTimeout(() => { if (root.isConnected) void refresh() }, 3000)
+      }
     } catch (error) {
       const line = errorLine()
       showError(line, error)
       mount(root, heading('#/tasks', '← 任务', '任务'), line,
         h('button', { class: 'small secondary', type: 'button', onclick: () => void refresh() }, '重试'))
+    } finally {
+      loading = false
     }
   }
   void refresh()

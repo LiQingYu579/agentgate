@@ -19,6 +19,7 @@ import (
 	"time"
 
 	"github.com/LiQingYu579/agentgate/internal/auth"
+	"github.com/LiQingYu579/agentgate/internal/review"
 	"github.com/LiQingYu579/agentgate/internal/store"
 	"github.com/LiQingYu579/agentgate/internal/term"
 	"github.com/LiQingYu579/agentgate/internal/vault"
@@ -45,6 +46,8 @@ type Config struct {
 	IdleTimeout time.Duration
 	Logger      *log.Logger
 	Version     string
+	Reviewer    *review.Runner
+	ReviewOwner int64
 }
 
 type Server struct {

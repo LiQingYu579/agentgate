@@ -3,17 +3,21 @@ package server
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/cookiejar"
 	"strings"
 	"testing"
 
 	"github.com/LiQingYu579/agentgate/internal/auth"
+	"github.com/LiQingYu579/agentgate/internal/review"
 	"github.com/LiQingYu579/agentgate/internal/store"
 )
 
 func TestTaskHandoffsAreOwnerAndRevisionBound(t *testing.T) {
 	e := newEnv(t)
+	e.srv.cfg.Reviewer = &review.Runner{Repo: "/configured/review"}
+	e.srv.cfg.ReviewOwner = 1
 	tok := e.srv.NewSetupToken()
 	status, _ := e.do(t, "POST", "/api/setup", map[string]string{
 		"token": tok, "username": "owner", "password": "owner-demo-password",
@@ -38,7 +42,7 @@ func TestTaskHandoffsAreOwnerAndRevisionBound(t *testing.T) {
 	post := func(after int64, kind, revision string, expected int) int64 {
 		t.Helper()
 		status, body := e.do(t, "POST", "/api/tasks/1/events", map[string]any{
-			"after": after, "kind": kind, "revision": revision, "note": "review note",
+			"after": after, "kind": kind, "revision": revision, "note": "review note", "automatic": kind == "submit",
 		}, true)
 		if status != expected {
 			t.Fatalf("%s after %d: got %d, want %d (%v)", kind, after, status, expected, body)
@@ -51,9 +55,33 @@ func TestTaskHandoffsAreOwnerAndRevisionBound(t *testing.T) {
 	post(0, "approved", "", http.StatusConflict)
 	post(0, "submit", "abc", http.StatusBadRequest)
 	a := post(0, "submit", first, http.StatusCreated)
+	ctx := context.Background()
+	if _, err := e.store.ClaimReview(ctx, 2, "/configured/review"); !errors.Is(err, store.ErrNotFound) {
+		t.Fatalf("review queue crossed accounts: %v", err)
+	}
+	job, err := e.store.ClaimReview(ctx, 1, "/configured/review")
+	if err != nil || job.SubmissionID != a || job.Revision != first {
+		t.Fatalf("first committed submission was not enqueued: %v %v", job, err)
+	}
+	if _, err := e.store.ClaimReview(ctx, 1, "/configured/review"); !errors.Is(err, store.ErrNotFound) {
+		t.Fatalf("running review was picked up a second time: %v", err)
+	}
 	b := post(a, "changes_requested", second, http.StatusCreated)
 	post(b, "submit", first, http.StatusConflict)
 	c := post(b, "submit", second, http.StatusCreated)
+	if err := e.store.FinishReview(ctx, a, store.TaskReview{State: "completed", Result: "first revision result", Commands: []store.ReviewCommand{{Command: "node --test", ExitCode: 1}}}); err != nil {
+		t.Fatal(err)
+	}
+	job, err = e.store.ClaimReview(ctx, 1, "/configured/review")
+	if err != nil || job.SubmissionID != c || job.Revision != second {
+		t.Fatalf("second committed submission was not enqueued: %v %v", job, err)
+	}
+	if err := e.store.ResetInterruptedReviews(ctx, 1, "/configured/review"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := e.store.ClaimReview(ctx, 1, "/configured/review"); !errors.Is(err, store.ErrNotFound) {
+		t.Fatalf("interrupted review was rerun unexpectedly: %v", err)
+	}
 	post(a, "approved", "", http.StatusConflict)
 	post(c, "approved", "", http.StatusCreated)
 	post(c, "approved", "", http.StatusConflict)
@@ -62,6 +90,11 @@ func TestTaskHandoffsAreOwnerAndRevisionBound(t *testing.T) {
 	history := body["history"].([]any)
 	if len(history) != 4 || history[0].(map[string]any)["revision"] != second || history[2].(map[string]any)["revision"] != first {
 		t.Fatalf("review history lost or changed revision: %v", history)
+	}
+	oldReview := history[3].(map[string]any)["review"].(map[string]any)
+	newReview := history[1].(map[string]any)["review"].(map[string]any)
+	if oldReview["result"] != "first revision result" || newReview["state"] != "failed" || newReview["result"] != nil {
+		t.Fatalf("late result crossed revisions: old=%v new=%v", oldReview, newReview)
 	}
 	code, _ = e.do(t, "DELETE", "/api/hosts/1", nil, true)
 	if code != http.StatusOK {

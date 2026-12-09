@@ -3,6 +3,7 @@ package server
 import (
 	"errors"
 	"net/http"
+	"path/filepath"
 	"regexp"
 	"strings"
 	"unicode/utf8"
@@ -102,10 +103,15 @@ func (s *Server) handleGetTask(w http.ResponseWriter, r *http.Request, u *store.
 	if len(history) != 0 {
 		task.Latest = &history[0]
 	}
+	reviewRepo := ""
+	if s.cfg.Reviewer != nil && s.cfg.ReviewOwner == u.ID {
+		reviewRepo = filepath.Base(s.cfg.Reviewer.Repo)
+	}
 	writeJSON(w, http.StatusOK, struct {
 		store.Task
-		History []store.TaskEvent `json:"history"`
-	}{task, history})
+		History    []store.TaskEvent `json:"history"`
+		ReviewRepo string            `json:"review_repo,omitempty"`
+	}{task, history, reviewRepo})
 }
 
 func (s *Server) handleTaskEvent(w http.ResponseWriter, r *http.Request, u *store.User) {
@@ -114,10 +120,11 @@ func (s *Server) handleTaskEvent(w http.ResponseWriter, r *http.Request, u *stor
 		return
 	}
 	var req struct {
-		After    int64  `json:"after"`
-		Kind     string `json:"kind"`
-		Revision string `json:"revision"`
-		Note     string `json:"note"`
+		After     int64  `json:"after"`
+		Kind      string `json:"kind"`
+		Revision  string `json:"revision"`
+		Note      string `json:"note"`
+		Automatic bool   `json:"automatic"`
 	}
 	if !readJSON(w, r, &req) {
 		return
@@ -132,8 +139,16 @@ func (s *Server) handleTaskEvent(w http.ResponseWriter, r *http.Request, u *stor
 		writeErr(w, http.StatusBadRequest, "请填写完整 Git 提交号，可用 git rev-parse HEAD 获取")
 		return
 	}
+	reviewRepo := ""
+	if req.Automatic {
+		if req.Kind != "submit" || s.cfg.Reviewer == nil || s.cfg.ReviewOwner != u.ID {
+			writeErr(w, http.StatusForbidden, "当前账号或操作未启用自动评审")
+			return
+		}
+		reviewRepo = s.cfg.Reviewer.Repo
+	}
 	event, err := s.store.AppendTaskEvent(r.Context(), u.ID, id, req.After,
-		store.TaskEvent{Kind: req.Kind, Revision: req.Revision, Note: req.Note})
+		store.TaskEvent{Kind: req.Kind, Revision: req.Revision, Note: req.Note}, reviewRepo)
 	if err != nil {
 		s.writeTaskError(w, err)
 		return

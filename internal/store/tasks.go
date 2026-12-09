@@ -28,6 +28,14 @@ CREATE TABLE IF NOT EXISTS task_events (
 	created_at INTEGER NOT NULL
 );
 CREATE INDEX IF NOT EXISTS task_events_task ON task_events(task_id, id);
+CREATE TABLE IF NOT EXISTS task_reviews (
+	submission_id INTEGER PRIMARY KEY REFERENCES task_events(id) ON DELETE CASCADE,
+	repo TEXT NOT NULL,
+	state TEXT NOT NULL CHECK (state IN ('queued', 'running', 'completed', 'failed')),
+	result TEXT NOT NULL DEFAULT '',
+	commands TEXT NOT NULL DEFAULT '[]',
+	error TEXT NOT NULL DEFAULT ''
+);
 `
 
 var ErrTaskConflict = errors.New("task state changed or invalid transition")
@@ -47,11 +55,12 @@ type Task struct {
 }
 
 type TaskEvent struct {
-	ID        int64  `json:"id"`
-	Kind      string `json:"kind"`
-	Revision  string `json:"revision"`
-	Note      string `json:"note"`
-	CreatedAt int64  `json:"created_at"`
+	ID        int64       `json:"id"`
+	Kind      string      `json:"kind"`
+	Revision  string      `json:"revision"`
+	Note      string      `json:"note"`
+	CreatedAt int64       `json:"created_at"`
+	Review    *TaskReview `json:"review,omitempty"`
 }
 
 const taskSelect = `
@@ -114,8 +123,9 @@ func (s *Store) GetTask(ctx context.Context, owner, id int64) (Task, error) {
 
 func (s *Store) TaskHistory(ctx context.Context, owner, id int64) ([]TaskEvent, error) {
 	rows, err := s.db.QueryContext(ctx, `
-		SELECT e.id, e.kind, e.revision, e.note, e.created_at FROM task_events e
-		JOIN tasks t ON t.id = e.task_id WHERE t.user_id = ? AND t.id = ? ORDER BY e.id DESC`, owner, id)
+		SELECT e.id, e.kind, e.revision, e.note, e.created_at, r.state, r.result, r.commands, r.error FROM task_events e
+		JOIN tasks t ON t.id = e.task_id LEFT JOIN task_reviews r ON r.submission_id = e.id
+		WHERE t.user_id = ? AND t.id = ? ORDER BY e.id DESC`, owner, id)
 	if err != nil {
 		return nil, err
 	}
@@ -123,8 +133,17 @@ func (s *Store) TaskHistory(ctx context.Context, owner, id int64) ([]TaskEvent, 
 	events := []TaskEvent{}
 	for rows.Next() {
 		var event TaskEvent
-		if err := rows.Scan(&event.ID, &event.Kind, &event.Revision, &event.Note, &event.CreatedAt); err != nil {
+		var state, result, commands, message sql.NullString
+		if err := rows.Scan(&event.ID, &event.Kind, &event.Revision, &event.Note, &event.CreatedAt,
+			&state, &result, &commands, &message); err != nil {
 			return nil, err
+		}
+		if state.Valid {
+			review, err := decodeReview(state.String, result.String, commands.String, message.String)
+			if err != nil {
+				return nil, err
+			}
+			event.Review = &review
 		}
 		events = append(events, event)
 	}
@@ -133,7 +152,7 @@ func (s *Store) TaskHistory(ctx context.Context, owner, id int64) ([]TaskEvent, 
 
 // AppendTaskEvent checks the last event and writes the next one in one transaction.
 // A request left open on another device cannot review a newer revision.
-func (s *Store) AppendTaskEvent(ctx context.Context, owner, id, after int64, event TaskEvent) (TaskEvent, error) {
+func (s *Store) AppendTaskEvent(ctx context.Context, owner, id, after int64, event TaskEvent, reviewRepo string) (TaskEvent, error) {
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
 		return TaskEvent{}, err
@@ -156,7 +175,7 @@ func (s *Store) AppendTaskEvent(ctx context.Context, owner, id, after int64, eve
 			return TaskEvent{}, ErrTaskConflict
 		}
 	case "changes_requested", "approved":
-		if previous.Kind != "submit" {
+		if previous.Kind != "submit" || reviewRepo != "" {
 			return TaskEvent{}, ErrTaskConflict
 		}
 		event.Revision = previous.Revision
@@ -168,6 +187,13 @@ func (s *Store) AppendTaskEvent(ctx context.Context, owner, id, after int64, eve
 		VALUES (?, ?, ?, ?, ?) RETURNING id`, id, event.Kind, event.Revision, event.Note, event.CreatedAt).Scan(&event.ID)
 	if err != nil {
 		return TaskEvent{}, err
+	}
+	if reviewRepo != "" {
+		if _, err := tx.ExecContext(ctx, `INSERT INTO task_reviews(submission_id, repo, state) VALUES (?, ?, 'queued')`,
+			event.ID, reviewRepo); err != nil {
+			return TaskEvent{}, err
+		}
+		event.Review = &TaskReview{State: "queued"}
 	}
 	return event, tx.Commit()
 }

@@ -13,9 +13,11 @@ import (
 	"os"
 	"os/signal"
 	"path/filepath"
+	"strconv"
 	"syscall"
 	"time"
 
+	"github.com/LiQingYu579/agentgate/internal/review"
 	"github.com/LiQingYu579/agentgate/internal/server"
 	"github.com/LiQingYu579/agentgate/internal/store"
 	"github.com/LiQingYu579/agentgate/internal/vault"
@@ -91,6 +93,18 @@ func run() error {
 		idle = d
 	}
 
+	var reviewer *review.Runner
+	var reviewOwner int64
+	if repo := os.Getenv("AG_REVIEW_REPO"); repo != "" {
+		reviewOwner, err = strconv.ParseInt(os.Getenv("AG_REVIEW_OWNER_ID"), 10, 64)
+		if err != nil || reviewOwner <= 0 {
+			return errors.New("启用自动评审时需要有效的 AG_REVIEW_OWNER_ID")
+		}
+		reviewer, err = review.New(repo, env("AG_REVIEW_CODEX", "codex"))
+		if err != nil {
+			return fmt.Errorf("配置自动评审: %w", err)
+		}
+	}
 	srv := server.New(server.Config{
 		Store:        st,
 		Vault:        v,
@@ -98,10 +112,17 @@ func run() error {
 		SecureCookie: os.Getenv("AG_SECURE_COOKIE") == "1",
 		IdleTimeout:  idle,
 		Version:      version,
+		Reviewer:     reviewer,
+		ReviewOwner:  reviewOwner,
 	})
 
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
+	if reviewer != nil {
+		done := make(chan struct{})
+		go func() { defer close(done); srv.RunReviews(ctx) }()
+		defer func() { stop(); <-done }()
+	}
 	if subject := pushSubject(publicURL, os.Getenv("AG_WEB_PUSH_CONTACT")); subject != "" {
 		if err := srv.ConfigurePush(ctx, subject); err != nil {
 			return fmt.Errorf("初始化 Web Push: %w", err)
