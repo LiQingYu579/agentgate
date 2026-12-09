@@ -44,14 +44,18 @@ type Config struct {
 	SecureCookie bool
 	// IdleTimeout：常驻会话没有任何浏览器查看超过这么久，网关就断开 SSH（tmux 照常运行）。
 	// 0 表示用默认值 12 小时。
-	IdleTimeout time.Duration
-	Logger      *log.Logger
-	Version     string
-	Reviewer    *review.Runner
-	ReviewOwner int64
-	Relay       *relay.Local
-	RelayOwner  int64
-	RelayHost   int64
+	IdleTimeout   time.Duration
+	Logger        *log.Logger
+	Version       string
+	Reviewer      *review.Runner
+	ReviewOwner   int64
+	Relay         *relay.Local
+	RelayOwner    int64
+	RelayHost     int64
+	HandoffPlan   *review.CheckPlan
+	HandoffSocket string
+	HandoffBinary string
+	HandoffKey    []byte
 }
 
 type Server struct {

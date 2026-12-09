@@ -48,6 +48,9 @@ func (s *Server) deliver(ctx context.Context, job store.DeliveryJob) {
 		}
 		message := fmt.Sprintf("AgentGate 评审发回修改。\n被评审的 Git 提交 %s。\n%s先核对仓库和提交，再按意见修改并运行相关测试。报告实际结果和新提交。\n\n评审意见\n%s",
 			job.Revision, repo, job.Note)
+		if s.cfg.HandoffPlan != nil {
+			message += "\n\n如果本轮确实修改并创建了新提交，完成后运行以下交付命令。AgentGate 将自测该提交并派发复核。\n" + s.handoffCommand(job.TaskID, job.EventID, job.Lead.Identity)
+		}
 		state, detail, turn = s.cfg.Relay.Deliver(deadline, target, message, func() bool {
 			current, err := s.cfg.Relay.Resolve(deadline, job.Lead.Name, job.Lead.Identity)
 			if err != nil || current != target {

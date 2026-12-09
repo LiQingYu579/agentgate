@@ -44,6 +44,20 @@ CREATE TABLE IF NOT EXISTS task_deliveries (
 	turn TEXT NOT NULL DEFAULT '',
 	checked_at INTEGER NOT NULL DEFAULT 0
 );
+CREATE TABLE IF NOT EXISTS task_handoffs (
+	id INTEGER PRIMARY KEY AUTOINCREMENT,
+	task_id INTEGER NOT NULL REFERENCES tasks(id) ON DELETE CASCADE,
+	after_event INTEGER NOT NULL,
+	repo TEXT NOT NULL,
+	revision TEXT NOT NULL,
+	state TEXT NOT NULL CHECK (state IN ('queued', 'running', 'passed', 'failed', 'superseded')),
+	commands TEXT NOT NULL DEFAULT '[]',
+	error TEXT NOT NULL DEFAULT '',
+	submission_id INTEGER REFERENCES task_events(id) ON DELETE SET NULL
+);
+CREATE INDEX IF NOT EXISTS task_handoffs_task ON task_handoffs(task_id, id);
+CREATE UNIQUE INDEX IF NOT EXISTS task_handoffs_active ON task_handoffs(task_id)
+	WHERE state IN ('queued', 'running');
 `
 
 var ErrTaskConflict = errors.New("task state changed or invalid transition")
@@ -173,6 +187,14 @@ func (s *Store) AppendTaskEvent(ctx context.Context, owner, id, after int64, eve
 		return TaskEvent{}, err
 	}
 	defer tx.Rollback()
+	event, err = appendTaskEvent(ctx, tx, owner, id, after, event, reviewRepo, thread)
+	if err != nil {
+		return TaskEvent{}, err
+	}
+	return event, tx.Commit()
+}
+
+func appendTaskEvent(ctx context.Context, tx *sql.Tx, owner, id, after int64, event TaskEvent, reviewRepo, thread string) (TaskEvent, error) {
 	task, err := scanTask(tx.QueryRowContext(ctx, taskSelect+` AND t.id = ?`, owner, id))
 	if err != nil {
 		return TaskEvent{}, err
@@ -235,5 +257,5 @@ func (s *Store) AppendTaskEvent(ctx context.Context, owner, id, after int64, eve
 		}
 		event.Delivery = &TaskDelivery{State: "pending"}
 	}
-	return event, tx.Commit()
+	return event, nil
 }

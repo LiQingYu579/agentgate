@@ -41,6 +41,15 @@ export interface TaskReview {
   error?: string
 }
 
+export interface TaskHandoff {
+  id: number
+  revision: string
+  state: 'queued' | 'running' | 'passed' | 'failed' | 'superseded'
+  commands?: { command: string; exit_code: number }[]
+  error?: string
+  submission_id?: number
+}
+
 export interface TaskEvent {
   delivery?: TaskDelivery
   id: number
@@ -58,6 +67,14 @@ export interface Task {
   lead: TaskSession
   reviewer: TaskSession
   latest: TaskEvent | null
+}
+
+export interface TaskDetail extends Task {
+  history: TaskEvent[]
+  review_repo?: string
+  can_relay?: boolean
+  handoff_command?: string
+  handoffs?: TaskHandoff[]
 }
 
 export interface Waiting {
@@ -108,7 +125,7 @@ export const api = {
   hosts: () => request<Host[]>('GET', '/api/hosts'),
   attention: (signal: AbortSignal) => request<Waiting[]>('GET', '/api/attention', undefined, signal),
   tasks: () => request<Task[]>('GET', '/api/tasks'),
-  task: (id: number) => request<Task & { history: TaskEvent[]; review_repo?: string; can_relay?: boolean }>('GET', `/api/tasks/${id}`),
+  task: (id: number) => request<TaskDetail>('GET', `/api/tasks/${id}`),
   createTask: (data: { title: string; host_id: number; lead: TaskSession; reviewer: TaskSession }) =>
     request<{ id: number }>('POST', '/api/tasks', data),
   taskEvent: (id: number, data: { after: number; kind: TaskEventKind; revision: string; note: string; automatic?: boolean; deliver?: boolean }) =>

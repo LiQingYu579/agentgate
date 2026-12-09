@@ -1,4 +1,4 @@
-import { api, type Host, type Task, type TaskEvent, type TaskEventKind, type TaskReview, type TaskRole, type TaskSession } from './api'
+import { api, type Host, type Task, type TaskDetail, type TaskEvent, type TaskEventKind, type TaskHandoff, type TaskReview, type TaskRole, type TaskSession } from './api'
 import { h, mount } from './dom'
 
 type Guard = <T>(request: Promise<T>) => Promise<T>
@@ -11,6 +11,11 @@ const eventText: Record<TaskEventKind, string> = {
 
 const reviewText: Record<TaskReview['state'], string> = {
   queued: '自动评审排队中', running: '自动评审中', completed: '自动评审结果待确认', failed: '自动评审未完成',
+}
+
+const handoffText: Record<TaskHandoff['state'], string> = {
+  queued: '主做自测排队中', running: '主做自测中', passed: '自测通过，已交给评审',
+  failed: '主做自测失败', superseded: '自测已由新的交接取代',
 }
 
 function reviewPending(review?: TaskReview) {
@@ -212,10 +217,32 @@ function historyRow(event: TaskEvent) {
     event.review ? reviewResult(event.review) : null)
 }
 
+function leadHandoff(task: TaskDetail) {
+  if (!task.handoff_command && !task.handoffs?.length) return null
+  const command = task.handoff_command
+  const input = h('textarea', { rows: 3, readOnly: true, spellcheck: false, class: 'mono' })
+  if (command) {
+    input.value = command
+    input.addEventListener('click', () => input.select())
+  }
+  return h('section', { class: 'card' }, h('h2', {}, '主做自动交付'),
+    command ? h('p', { class: 'hint' }, '让主做 Codex 在完成 Git 提交后运行下面的命令。自测通过后会自动开始独立评审。') : null,
+    command ? field('交付命令', input) : null,
+    ...((task.handoffs ?? []).map((job) => h('div', { class: 'task-review' },
+      h('strong', { role: 'status' }, handoffText[job.state]),
+      h('div', { class: 'hint mono' }, job.revision),
+      job.error ? h('p', { class: 'error' }, job.error) : null,
+      job.commands?.length ? h('details', {}, h('summary', {}, '实际自测命令及退出码'),
+        h('ul', {}, ...job.commands.map((entry) => h('li', { class: 'mono' }, `${entry.exit_code} · ${entry.command}`)))) : null))))
+}
+
 export function taskDetailView(id: number, guard: Guard) {
   const root = h('div', { class: 'page' }, heading('#/tasks', '← 任务', '正在加载…'))
   let timer: ReturnType<typeof setTimeout> | undefined
   let loading = false
+  let rendered = ''
+  let manualForm: HTMLFormElement | null = null
+  let lastRound: number | undefined
   const refresh = async () => {
     if (loading) return
     loading = true
@@ -223,38 +250,40 @@ export function taskDetailView(id: number, guard: Guard) {
     try {
       const task = await guard(api.task(id))
       const latest = task.latest
+      const active = task.handoffs?.find((job) => job.state === 'queued' || job.state === 'running')
+      const shouldPoll = task.handoff_command || active || reviewPending(latest?.review) ||
+        latest?.delivery?.state === 'pending' || latest?.delivery?.state === 'sending'
+      if (shouldPoll) {
+        timer = setTimeout(() => { if (root.isConnected) void refresh() }, 3000)
+      }
+      const key = JSON.stringify(task)
+      if (key === rendered) return
+      rendered = key
       const header = heading('#/tasks', '← 任务', task.title)
-      const handoff = handoffForm(task, guard, refresh, task.review_repo, task.can_relay)
+      const round = latest?.id ?? 0
+      if (round !== lastRound || (manualForm === null && !reviewPending(latest?.review))) {
+        manualForm = handoffForm(task, guard, refresh, task.review_repo, task.can_relay)
+        lastRound = round
+      }
+      const automatic = leadHandoff(task)
       const reload = h('button', { class: 'small secondary', type: 'button', onclick: () => void refresh() }, '刷新')
       header.append(h('span', { class: 'spacer' }), reload)
       mount(root, header,
         h('section', { class: 'card', 'aria-label': '任务进度' },
-          h('strong', { role: 'status' }, stage(task)),
+          h('strong', { role: 'status' }, active ? handoffText[active.state] : stage(task)),
           latest ? h('span', { class: 'hint mono' }, latest.revision) : null,
           roleCard(task, 'lead', '主做'), roleCard(task, 'reviewer', '评审')),
-        ...(handoff ? [handoff] : []),
+        ...(automatic ? [automatic] : []),
+        ...(manualForm ? [manualForm] : []),
         h('section', { class: 'card' }, h('h2', {}, '交接记录'),
           task.history.length ? h('ol', { class: 'task-history' }, ...task.history.map(historyRow)) :
             h('p', { class: 'hint' }, '暂无交接记录。')))
-      if (reviewPending(latest?.review)) {
-        timer = setTimeout(() => { if (root.isConnected) void refresh() }, 3000)
-      }
-      if (latest?.delivery && ['pending', 'sending'].includes(latest.delivery.state)) {
-        const line = root.querySelector<HTMLElement>(`[data-delivery="${latest.id}"]`)
-        const follow = async () => {
-          if (!line?.isConnected) return
-          try {
-            const current = (await guard(api.task(id))).history.find((event) => event.id === latest.id)?.delivery
-            if (!current || !line.isConnected) return
-            line.textContent = deliveryStatus(current)
-            if (['pending', 'sending'].includes(current.state)) setTimeout(() => void follow(), 3000)
-          } catch {
-            if (line.isConnected) setTimeout(() => void follow(), 6000)
-          }
-        }
-        setTimeout(() => void follow(), 3000)
-      }
     } catch (error) {
+      // A transient polling failure should not replace a visible form or draft.
+      if (rendered) {
+        timer = setTimeout(() => { if (root.isConnected) void refresh() }, 6000)
+        return
+      }
       const line = errorLine()
       showError(line, error)
       mount(root, heading('#/tasks', '← 任务', '任务'), line,

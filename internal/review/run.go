@@ -55,10 +55,18 @@ func git(ctx context.Context, root string, args ...string) ([]byte, error) {
 	return cmd.Output()
 }
 
-func setupCheckout(ctx context.Context, repo, checkout, revision string) string {
+func (r *Runner) HasRevision(ctx context.Context, revision string) bool {
+	return validRevision.MatchString(revision) && hasRevision(ctx, r.Repo, revision)
+}
+
+func hasRevision(ctx context.Context, repo, revision string) bool {
 	// Check the object itself, so an annotated tag or a nonexistent commit cannot be reviewed.
 	typ, err := git(ctx, repo, "cat-file", "-t", revision)
-	if err != nil || strings.TrimSpace(string(typ)) != "commit" {
+	return err == nil && strings.TrimSpace(string(typ)) == "commit"
+}
+
+func checkoutRevision(ctx context.Context, repo, checkout, revision string) string {
+	if !hasRevision(ctx, repo, revision) {
 		return "评审仓库里找不到这个提交，请核对提交号。"
 	}
 	if _, err := git(ctx, repo, "clone", "--quiet", "--shared", "--no-checkout", "--template=", "--", repo, checkout); err != nil {
@@ -66,6 +74,13 @@ func setupCheckout(ctx context.Context, repo, checkout, revision string) string 
 	}
 	if _, err := git(ctx, checkout, "checkout", "--quiet", "--detach", revision); err != nil {
 		return "无法检出指定提交。"
+	}
+	return ""
+}
+
+func setupCheckout(ctx context.Context, repo, checkout, revision string) string {
+	if reason := checkoutRevision(ctx, repo, checkout, revision); reason != "" {
+		return reason
 	}
 	if web, err := os.Lstat(filepath.Join(checkout, "web")); err == nil && web.IsDir() {
 		// Reuse installed dependencies when that exact frontend lockfile matches.

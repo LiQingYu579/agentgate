@@ -105,16 +105,32 @@ func (s *Server) handleGetTask(w http.ResponseWriter, r *http.Request, u *store.
 	if len(history) != 0 {
 		task.Latest = &history[0]
 	}
+	handoffs, err := s.store.TaskHandoffs(r.Context(), u.ID, id)
+	if err != nil {
+		s.internalError(w, err)
+		return
+	}
+	var command string
+	if s.canHandoff(u.ID, task) {
+		switch {
+		case task.Latest == nil:
+			command = s.handoffCommand(id, 0, task.Lead.Identity)
+		case task.Latest.Kind == "changes_requested":
+			command = s.handoffCommand(id, task.Latest.ID, task.Lead.Identity)
+		}
+	}
 	reviewRepo := ""
 	if s.cfg.Reviewer != nil && s.cfg.ReviewOwner == u.ID {
 		reviewRepo = filepath.Base(s.cfg.Reviewer.Repo)
 	}
 	writeJSON(w, http.StatusOK, struct {
 		store.Task
-		History    []store.TaskEvent `json:"history"`
-		ReviewRepo string            `json:"review_repo,omitempty"`
-		CanRelay   bool              `json:"can_relay,omitempty"`
-	}{task, history, reviewRepo, s.canRelay(u.ID, task)})
+		History        []store.TaskEvent   `json:"history"`
+		ReviewRepo     string              `json:"review_repo,omitempty"`
+		CanRelay       bool                `json:"can_relay,omitempty"`
+		HandoffCommand string              `json:"handoff_command,omitempty"`
+		Handoffs       []store.TaskHandoff `json:"handoffs,omitempty"`
+	}{task, history, reviewRepo, s.canRelay(u.ID, task), command, handoffs})
 }
 
 func (s *Server) handleTaskEvent(w http.ResponseWriter, r *http.Request, u *store.User) {

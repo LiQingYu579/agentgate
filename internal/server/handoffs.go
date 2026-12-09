@@ -1,0 +1,127 @@
+package server
+
+import (
+	"context"
+	"crypto/hmac"
+	"crypto/sha256"
+	"encoding/base64"
+	"errors"
+	"fmt"
+	"net/http"
+	"os"
+	"path/filepath"
+	"time"
+
+	"github.com/LiQingYu579/agentgate/internal/sshx"
+	"github.com/LiQingYu579/agentgate/internal/store"
+)
+
+type handoffPeer struct {
+	pid int
+	uid uint32
+}
+
+type handoffPeerKey struct{}
+
+func (s *Server) canHandoff(owner int64, task store.Task) bool {
+	return s.cfg.HandoffPlan != nil && s.cfg.Reviewer != nil && owner == s.cfg.ReviewOwner && s.canRelay(owner, task)
+}
+
+func (s *Server) handoffProof(id, after int64, identity string) []byte {
+	mac := hmac.New(sha256.New, s.cfg.HandoffKey)
+	fmt.Fprintf(mac, "%d\n%d\n%d\n%d\n%s\n%s", s.cfg.ReviewOwner, s.cfg.RelayHost, id, after, identity, s.cfg.Reviewer.Repo)
+	return mac.Sum(nil)
+}
+
+func (s *Server) handoffCommand(id, after int64, identity string) string {
+	proof := base64.RawURLEncoding.EncodeToString(s.handoffProof(id, after, identity))
+	return fmt.Sprintf("cd %s && %s handoff --socket %s --task %d --after %d --proof %s", sshx.QuoteShell(s.cfg.Reviewer.Repo),
+		sshx.QuoteShell(s.cfg.HandoffBinary), sshx.QuoteShell(s.cfg.HandoffSocket), id, after, proof)
+}
+
+func (s *Server) handleHandoff(w http.ResponseWriter, r *http.Request) {
+	peer, _ := r.Context().Value(handoffPeerKey{}).(handoffPeer)
+	if peer.pid <= 1 || int(peer.uid) != os.Getuid() {
+		writeErr(w, http.StatusForbidden, "仅允许本机主做 Codex 交付")
+		return
+	}
+	var req struct {
+		Task     int64  `json:"task"`
+		After    int64  `json:"after"`
+		Repo     string `json:"repo"`
+		Revision string `json:"revision"`
+		Proof    string `json:"proof"`
+	}
+	r.Body = http.MaxBytesReader(w, r.Body, 4096)
+	if !readJSON(w, r, &req) {
+		return
+	}
+	if req.Task <= 0 || req.After < 0 || !gitRevision.MatchString(req.Revision) ||
+		!filepath.IsAbs(req.Repo) || filepath.Clean(req.Repo) != s.cfg.Reviewer.Repo {
+		writeErr(w, http.StatusBadRequest, "请在该任务配置的评审仓库内交付一个本地提交")
+		return
+	}
+	ctx, cancel := context.WithTimeout(r.Context(), 5*time.Second)
+	defer cancel()
+	task, err := s.store.GetTask(ctx, s.cfg.ReviewOwner, req.Task)
+	if err != nil {
+		s.writeTaskError(w, err)
+		return
+	}
+	if !s.canHandoff(s.cfg.ReviewOwner, task) {
+		writeErr(w, http.StatusForbidden, "当前任务未启用主做自动交付")
+		return
+	}
+	proof, err := base64.RawURLEncoding.DecodeString(req.Proof)
+	if err != nil || !hmac.Equal(proof, s.handoffProof(task.ID, req.After, task.Lead.Identity)) {
+		writeErr(w, http.StatusForbidden, "交付凭证无效，请使用该任务当前提供的命令")
+		return
+	}
+	if _, err := s.cfg.Relay.Resolve(ctx, task.Lead.Name, task.Lead.Identity); err != nil {
+		writeErr(w, http.StatusConflict, "请让原主做 Codex 接回任务绑定的终端")
+		return
+	}
+	if !s.cfg.Reviewer.HasRevision(ctx, req.Revision) {
+		writeErr(w, http.StatusBadRequest, "评审仓库中找不到该提交")
+		return
+	}
+	id, err := s.store.QueueHandoff(ctx, s.cfg.ReviewOwner, s.cfg.RelayHost, task.ID, req.After, s.cfg.Reviewer.Repo, req.Revision)
+	if err != nil {
+		s.writeTaskError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusAccepted, map[string]int64{"id": id})
+}
+
+func (s *Server) RunHandoffs(ctx context.Context) {
+	runner := s.cfg.Reviewer
+	owner, host := s.cfg.ReviewOwner, s.cfg.RelayHost
+	if err := s.store.ResetInterruptedHandoffs(ctx, owner, host, runner.Repo); err != nil {
+		s.log.Printf("无法恢复主做自测队列: %v", err)
+		return
+	}
+	tick := time.NewTicker(2 * time.Second)
+	defer tick.Stop()
+	for ctx.Err() == nil {
+		job, err := s.store.ClaimHandoff(ctx, owner, host, runner.Repo)
+		if err == nil {
+			deadline, cancel := context.WithTimeout(ctx, 5*time.Minute)
+			commands, failure := runner.RunChecks(deadline, s.cfg.HandoffPlan, job.Revision)
+			cancel()
+			save, stop := context.WithTimeout(context.Background(), 5*time.Second)
+			if err := s.store.FinishHandoff(save, owner, host, runner.Repo, job, commands, failure); err != nil {
+				s.log.Printf("无法保存主做自测 %d: %v", job.ID, err)
+			}
+			stop()
+			continue
+		}
+		if !errors.Is(err, store.ErrNotFound) && ctx.Err() == nil {
+			s.log.Printf("无法读取主做自测队列: %v", err)
+		}
+		select {
+		case <-ctx.Done():
+			return
+		case <-tick.C:
+		}
+	}
+}

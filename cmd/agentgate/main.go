@@ -3,6 +3,8 @@ package main
 
 import (
 	"context"
+	"crypto/hmac"
+	"crypto/sha256"
 	"errors"
 	"fmt"
 	"log"
@@ -40,9 +42,14 @@ func main() {
 			}
 			fmt.Println(k)
 			return
+		case "handoff":
+			if err := handoff(os.Args[2:]); err != nil {
+				log.Fatal(err)
+			}
+			return
 		case "serve":
 		default:
-			fmt.Fprintln(os.Stderr, "用法: agentgate [serve|genkey|version]")
+			fmt.Fprintln(os.Stderr, "用法: agentgate [serve|genkey|version|handoff]")
 			os.Exit(2)
 		}
 	}
@@ -116,22 +123,58 @@ func run() error {
 		}
 		sender = &relay.Local{TmuxSocket: socket}
 	}
+	var handoffPlan *review.CheckPlan
+	var handoffSocket, handoffBinary string
+	var handoffKey []byte
+	if raw := os.Getenv("AG_HANDOFF_CHECKS"); raw != "" {
+		if sender == nil || reviewer == nil || reviewOwner != relayOwner {
+			return errors.New("主做自动交付需要在同一账号下启用本地 Codex 投递和自动评审")
+		}
+		handoffPlan, err = review.ParseCheckPlan(raw)
+		if err != nil {
+			return err
+		}
+		handoffSocket, err = filepath.Abs(filepath.Join(dataDir, "handoff.sock"))
+		if err != nil {
+			return err
+		}
+		handoffBinary, err = os.Executable()
+		if err != nil {
+			return err
+		}
+		keyDerivation := hmac.New(sha256.New, key)
+		keyDerivation.Write([]byte("agentgate-handoff-v1"))
+		handoffKey = keyDerivation.Sum(nil)
+	}
 	srv := server.New(server.Config{
-		Store:        st,
-		Vault:        v,
-		Static:       web.Dist(),
-		SecureCookie: os.Getenv("AG_SECURE_COOKIE") == "1",
-		IdleTimeout:  idle,
-		Version:      version,
-		Reviewer:     reviewer,
-		ReviewOwner:  reviewOwner,
-		Relay:        sender,
-		RelayOwner:   relayOwner,
-		RelayHost:    relayHost,
+		Store:         st,
+		Vault:         v,
+		Static:        web.Dist(),
+		SecureCookie:  os.Getenv("AG_SECURE_COOKIE") == "1",
+		IdleTimeout:   idle,
+		Version:       version,
+		Reviewer:      reviewer,
+		ReviewOwner:   reviewOwner,
+		Relay:         sender,
+		RelayOwner:    relayOwner,
+		RelayHost:     relayHost,
+		HandoffPlan:   handoffPlan,
+		HandoffSocket: handoffSocket,
+		HandoffBinary: handoffBinary,
+		HandoffKey:    handoffKey,
 	})
 
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
+	if handoffPlan != nil {
+		closeListener, err := srv.ListenHandoffs(ctx)
+		if err != nil {
+			return fmt.Errorf("启动主做交付: %w", err)
+		}
+		done := make(chan struct{})
+		go func() { defer close(done); srv.RunHandoffs(ctx) }()
+		defer func() { stop(); closeListener(); <-done }()
+	}
 	if reviewer != nil {
 		done := make(chan struct{})
 		go func() { defer close(done); srv.RunReviews(ctx) }()
