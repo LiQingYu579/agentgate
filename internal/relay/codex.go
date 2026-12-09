@@ -1,0 +1,249 @@
+// Package relay sends a handoff through the app server of a local Codex TUI.
+package relay
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"io"
+	"net"
+	"net/http"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"regexp"
+	"strconv"
+	"strings"
+
+	"github.com/LiQingYu579/agentgate/internal/sshx"
+	"github.com/coder/websocket"
+	"github.com/coder/websocket/wsjson"
+)
+
+type Local struct {
+	TmuxSocket string
+}
+
+type Target struct {
+	Thread string
+	socket string
+}
+
+var threadID = regexp.MustCompile(`^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$`)
+var daemonPath = regexp.MustCompile(`^[a-f0-9]{64}$`)
+
+// Resolve requires one pane in the original tmux session and a foreground
+// Codex explicitly resumed with a UUID. A name, title, or last-used thread is
+// insufficient. When the TUI is disconnected, a known thread can still queue.
+func (r Local) Resolve(ctx context.Context, name, identity string) (Target, error) {
+	if !sshx.ValidSessionName(name) || !sshx.ValidSessionIdentity(identity) {
+		return Target{}, errors.New("原 tmux 会话不可用")
+	}
+	out, err := exec.CommandContext(ctx, "tmux", "-S", r.TmuxSocket, "list-panes", "-s",
+		"-t", strings.Split(identity, ":")[2]+":",
+		"-F", "#{session_name}|#{pid}:#{start_time}:#{session_id}:#{session_created}|#{pane_pid}").Output()
+	fields := strings.Split(strings.TrimSpace(string(out)), "|")
+	if err != nil || len(fields) != 3 || fields[0] != name || fields[1] != identity {
+		return Target{}, errors.New("原 tmux 会话不可用，须有一个主做窗格")
+	}
+	panePID, err := strconv.Atoi(fields[2])
+	if err != nil || panePID <= 0 {
+		return Target{}, errors.New("主做窗格不可用")
+	}
+	pid := foreground(panePID)
+	proc := "/proc/" + strconv.Itoa(pid)
+	exe, err := os.Readlink(proc + "/exe")
+	if pid <= 0 || err != nil || filepath.Base(exe) != "codex" {
+		return Target{}, errors.New("请在主做窗格内用 codex resume 加完整对话 ID 接回原对话")
+	}
+	args, err := os.ReadFile(proc + "/cmdline")
+	if err != nil {
+		return Target{}, errors.New("无法核对主做 Codex 进程")
+	}
+	thread := resumedThread(strings.Split(string(args), "\x00"))
+	if thread == "" {
+		return Target{}, errors.New("请在主做窗格内用 codex resume 加完整对话 ID 接回原对话")
+	}
+	links, _ := exec.CommandContext(ctx, "ss", "-xanpH").Output()
+	return Target{Thread: thread, socket: connectedDaemon(string(links), pid, os.Getuid())}, nil
+}
+
+func foreground(pid int) int {
+	raw, err := os.ReadFile("/proc/" + strconv.Itoa(pid) + "/stat")
+	i := strings.LastIndex(string(raw), ") ")
+	if err != nil || i < 0 {
+		return 0
+	}
+	fields := strings.Fields(string(raw[i+2:]))
+	if len(fields) < 6 {
+		return 0
+	}
+	id, _ := strconv.Atoi(fields[5])
+	return id
+}
+
+func resumedThread(args []string) string {
+	// Accept the explicit CLI form documented for handoff. Other arguments may
+	// be config values or prompt text and cannot identify the current thread.
+	if len(args) >= 3 && args[1] == "resume" && threadID.MatchString(args[2]) {
+		return args[2]
+	}
+	return ""
+}
+
+func connectedDaemon(out string, pid, uid int) string {
+	rows := strings.Split(out, "\n")
+	peers := make(map[string]string)
+	for _, row := range rows {
+		f := strings.Fields(row)
+		if len(f) >= 9 && f[0] == "u_str" && f[1] == "ESTAB" &&
+			strings.Contains(row, "pid="+strconv.Itoa(pid)+",") {
+			peers[f[7]] = f[5]
+		}
+	}
+	socket := ""
+	for _, row := range rows {
+		f := strings.Fields(row)
+		if len(f) < 9 || f[0] != "u_str" || f[1] != "ESTAB" || peers[f[5]] != f[7] ||
+			!strings.Contains(row, `"codex",pid=`) {
+			continue
+		}
+		dir := filepath.Dir(f[4])
+		managed := filepath.Join("/tmp", "codex-daemon-"+strconv.Itoa(uid))
+		if (dir != managed || !daemonPath.MatchString(filepath.Base(f[4]))) &&
+			f[4] != filepath.Join(os.Getenv("HOME"), ".codex", "app-server-control", "app-server-control.sock") {
+			continue
+		}
+		if socket != "" && f[4] != socket {
+			return ""
+		}
+		socket = f[4]
+	}
+	return socket
+}
+
+type client struct {
+	ctx  context.Context
+	conn *websocket.Conn
+	next int
+}
+
+// Deliver probes the connected daemon before claiming a send. Once turn/start
+// is attempted, losing the receipt is ambiguous and must never retry silently.
+func (r Local) Deliver(ctx context.Context, target Target, message string, claim func() bool) (state, detail, turn string) {
+	if target.socket == "" {
+		return "pending", "等待主做接入 Codex 后台", ""
+	}
+	st, err := os.Lstat(target.socket)
+	if err != nil || st.Mode()&os.ModeSocket == 0 {
+		return "pending", "等待主做的 Codex 后台连接", ""
+	}
+	c, err := dial(ctx, target.socket)
+	if err != nil {
+		return "pending", "等待主做的 Codex 后台连接", ""
+	}
+	defer c.conn.CloseNow()
+	var loaded struct {
+		Data       []string `json:"data"`
+		NextCursor *string  `json:"nextCursor"`
+	}
+	err = c.call("thread/loaded/list", map[string]int{"limit": 2}, &loaded)
+	if err != nil || len(loaded.Data) != 1 || loaded.Data[0] != target.Thread || loaded.NextCursor != nil {
+		return "pending", "等待后台只接入已绑定的主做对话", ""
+	}
+	var data struct {
+		Thread struct {
+			ID     string                `json:"id"`
+			Status struct{ Type string } `json:"status"`
+		} `json:"thread"`
+	}
+	err = c.call("thread/read", map[string]any{"threadId": target.Thread, "includeTurns": false}, &data)
+	if err != nil || data.Thread.ID != target.Thread || data.Thread.Status.Type != "idle" {
+		return "pending", "等待原 Codex 对话空闲", ""
+	}
+	if !claim() {
+		return "", "", ""
+	}
+	var receipt struct {
+		Turn struct{ ID string } `json:"turn"`
+	}
+	err = c.call("turn/start", map[string]any{
+		"threadId": target.Thread,
+		"input":    []map[string]any{{"type": "text", "text": message, "text_elements": []string{}}},
+	}, &receipt)
+	var rejected rpcError
+	if errors.As(err, &rejected) {
+		return "failed", "Codex 拒绝接收，请核对主做终端", ""
+	}
+	if err != nil || receipt.Turn.ID == "" {
+		return "unknown", "回执未确认，请在原对话核对后再手动发送", ""
+	}
+	return "sent", "", receipt.Turn.ID
+}
+
+func dial(ctx context.Context, socket string) (*client, error) {
+	var dialer net.Dialer
+	transport := &http.Transport{
+		DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
+			return dialer.DialContext(ctx, "unix", socket)
+		},
+	}
+	httpClient := &http.Client{Transport: transport, CheckRedirect: func(*http.Request, []*http.Request) error {
+		return http.ErrUseLastResponse
+	}}
+	conn, _, err := websocket.Dial(ctx, "ws://localhost/", &websocket.DialOptions{HTTPClient: httpClient})
+	if err != nil {
+		transport.CloseIdleConnections()
+		return nil, err
+	}
+	conn.SetReadLimit(4 << 20)
+	c := &client{ctx: ctx, conn: conn}
+	if err := c.call("initialize", map[string]any{
+		"clientInfo": map[string]string{"name": "agentgate", "version": "0.3.0"},
+	}, nil); err != nil {
+		conn.CloseNow()
+		return nil, err
+	}
+	if err := wsjson.Write(ctx, conn, map[string]string{"method": "initialized"}); err != nil {
+		conn.CloseNow()
+		return nil, err
+	}
+	return c, nil
+}
+
+type rpcError struct{}
+
+func (rpcError) Error() string { return "Codex refused the request" }
+
+func (c *client) call(method string, params any, dst any) error {
+	c.next++
+	if err := wsjson.Write(c.ctx, c.conn, map[string]any{
+		"id": c.next, "method": method, "params": params,
+	}); err != nil {
+		return err
+	}
+	for {
+		_, data, err := c.conn.Read(c.ctx)
+		if err != nil {
+			return err
+		}
+		var reply struct {
+			ID     json.RawMessage
+			Result json.RawMessage
+			Error  json.RawMessage
+		}
+		if json.Unmarshal(data, &reply) != nil || string(reply.ID) != strconv.Itoa(c.next) {
+			continue
+		}
+		if len(reply.Error) != 0 && string(reply.Error) != "null" {
+			return rpcError{}
+		}
+		if len(reply.Result) == 0 {
+			return io.ErrUnexpectedEOF
+		}
+		if dst != nil {
+			return json.Unmarshal(reply.Result, dst)
+		}
+		return nil
+	}
+}

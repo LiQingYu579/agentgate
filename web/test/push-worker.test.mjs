@@ -35,6 +35,13 @@ windows = [{url:origin + '/#/hosts', async navigate(url) { destinations.push(url
 await fire('notificationclick', {notification:{close(){}, data:shown[0].options.data}});
 assert.equal(focus, 1);
 assert.equal(destinations[1], origin + target);
+const messages = [];
+windows.push({url:origin + target, postMessage(message) { messages.push(message); }, async focus() { focus++; }});
+await fire('notificationclick', {notification:{close(){}, data:shown[0].options.data}});
+assert.equal(focus, 2);
+assert.equal(destinations.length, 2);
+assert.equal(messages[0].type, 'agentgate:notification-open');
+assert.equal(messages[0].hash, target.slice(1));
 await fire('push', {data:{json: () => ({target:'https://other.example/path', tag:'invalid'})}});
 assert.equal(shown[1].options.data.target, '/#/hosts');
 await fire('push', {data:{json(){ throw new Error('malformed'); }}});

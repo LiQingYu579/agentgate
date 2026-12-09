@@ -1,11 +1,13 @@
 package server
 
 import (
+	"context"
 	"errors"
 	"net/http"
 	"path/filepath"
 	"regexp"
 	"strings"
+	"time"
 	"unicode/utf8"
 
 	"github.com/LiQingYu579/agentgate/internal/sshx"
@@ -111,7 +113,8 @@ func (s *Server) handleGetTask(w http.ResponseWriter, r *http.Request, u *store.
 		store.Task
 		History    []store.TaskEvent `json:"history"`
 		ReviewRepo string            `json:"review_repo,omitempty"`
-	}{task, history, reviewRepo})
+		CanRelay   bool              `json:"can_relay,omitempty"`
+	}{task, history, reviewRepo, s.canRelay(u.ID, task)})
 }
 
 func (s *Server) handleTaskEvent(w http.ResponseWriter, r *http.Request, u *store.User) {
@@ -125,6 +128,7 @@ func (s *Server) handleTaskEvent(w http.ResponseWriter, r *http.Request, u *stor
 		Revision  string `json:"revision"`
 		Note      string `json:"note"`
 		Automatic bool   `json:"automatic"`
+		Deliver   bool   `json:"deliver"`
 	}
 	if !readJSON(w, r, &req) {
 		return
@@ -147,8 +151,32 @@ func (s *Server) handleTaskEvent(w http.ResponseWriter, r *http.Request, u *stor
 		}
 		reviewRepo = s.cfg.Reviewer.Repo
 	}
+	thread := ""
+	if req.Deliver {
+		task, err := s.store.GetTask(r.Context(), u.ID, id)
+		if err != nil {
+			s.writeTaskError(w, err)
+			return
+		}
+		if req.Kind != "changes_requested" || !s.canRelay(u.ID, task) {
+			writeErr(w, http.StatusForbidden, "当前任务未启用评审意见投递")
+			return
+		}
+		if task.Latest == nil || task.Latest.ID != req.After || task.Latest.Kind != "submit" {
+			s.writeTaskError(w, store.ErrTaskConflict)
+			return
+		}
+		ctx, cancel := context.WithTimeout(r.Context(), 3*time.Second)
+		target, err := s.cfg.Relay.Resolve(ctx, task.Lead.Name, task.Lead.Identity)
+		cancel()
+		if err != nil {
+			writeErr(w, http.StatusConflict, err.Error())
+			return
+		}
+		thread = target.Thread
+	}
 	event, err := s.store.AppendTaskEvent(r.Context(), u.ID, id, req.After,
-		store.TaskEvent{Kind: req.Kind, Revision: req.Revision, Note: req.Note}, reviewRepo)
+		store.TaskEvent{Kind: req.Kind, Revision: req.Revision, Note: req.Note}, reviewRepo, thread)
 	if err != nil {
 		s.writeTaskError(w, err)
 		return

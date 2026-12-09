@@ -274,7 +274,7 @@ export class TermConnection {
   }
 
   // 页面回到前台或网络恢复：连接还"看起来开着"就探一下，已经断了就立刻重连。
-  private wake = () => {
+  wake = () => {
     if (this.stopped) return
     const ws = this.ws
     if (ws?.readyState === WebSocket.OPEN) {

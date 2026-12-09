@@ -17,6 +17,8 @@ async function browser(initialHash, expireOnHosts = false) {
   let loginForm
   let terminal
   let taskID
+  let workerMessage
+  let wakes = 0
   const node = (tag, props = {}, ...children) => ({
     tag, ...props, children, value: props.value ?? '',
     append() {}, addEventListener() {}, focus() {},
@@ -49,7 +51,7 @@ async function browser(initialHash, expireOnHosts = false) {
     './terminal': { terminalView: (id, name, session, back, task) => {
       terminal = { id, session }
       if (task) terminal.task = task
-      return { root: node('terminal'), dispose() {} }
+      return { root: node('terminal'), dispose() {}, wake() { wakes++ } }
     } },
     './tasks': { taskDetailView: (id) => { taskID = id; return node('task') } },
     './composer': { clearComposerDrafts() {} },
@@ -67,6 +69,10 @@ async function browser(initialHash, expireOnHosts = false) {
   vm.runInNewContext(outputText, {
     exports: {}, require(name) { assert.ok(name in modules, name); return modules[name] },
     document: { getElementById: () => app }, location, URLSearchParams,
+    navigator: { serviceWorker: { addEventListener(name, fn) {
+      assert.equal(name, 'message')
+      workerMessage = fn
+    } } },
     window: { addEventListener(name, fn) { assert.equal(name, 'hashchange'); listener = fn } },
   })
   const settle = () => new Promise((resolve) => setImmediate(resolve))
@@ -75,6 +81,8 @@ async function browser(initialHash, expireOnHosts = false) {
     location,
     get terminal() { return terminal },
     get taskID() { return taskID },
+    get wakes() { return wakes },
+    notify(hash) { workerMessage({ data: { type: 'agentgate:notification-open', hash } }) },
     async login() {
       assert.equal(location.hash, '#/login')
       assert.ok(loginForm, 'login form should be rendered')
@@ -85,6 +93,16 @@ async function browser(initialHash, expireOnHosts = false) {
 }
 
 const target = '#/term/3/codex-phone?from=attention'
+
+test('a notification to the existing terminal wakes that view only', async () => {
+  const page = await browser(target)
+  await page.login()
+  page.notify(target + '&task=42&role=lead')
+  assert.equal(page.wakes, 0)
+  page.notify(target)
+  assert.equal(page.wakes, 1)
+  assert.equal(page.location.hash, target)
+})
 
 test('401 while opening a terminal preserves the full link through login', async () => {
   const page = await browser(target, true)

@@ -143,7 +143,7 @@ function roleCard(task: Task, role: TaskRole, text: string) {
     task.host_id ? h('a', { href, class: 'task-link' }, `打开${text}终端`) : h('span', { class: 'hint' }, '主机已删除'))
 }
 
-function handoffForm(task: Task, guard: Guard, refresh: () => Promise<void>, reviewRepo?: string) {
+function handoffForm(task: Task, guard: Guard, refresh: () => Promise<void>, reviewRepo?: string, canRelay?: boolean) {
   if (task.latest?.kind === 'approved' || reviewPending(task.latest?.review)) return null
   const reviewing = task.latest?.kind === 'submit'
   const rev = h('input', { required: !reviewing, maxLength: 64, spellcheck: false, autocomplete: 'off', class: 'mono',
@@ -152,6 +152,9 @@ function handoffForm(task: Task, guard: Guard, refresh: () => Promise<void>, rev
   const err = errorLine()
   const actions: TaskEventKind[] = reviewing ? ['changes_requested', 'approved'] : ['submit']
   const buttons = actions.map((kind) => h('button', { type: 'submit', value: kind }, eventText[kind]))
+  if (reviewing && canRelay) {
+    buttons.push(h('button', { type: 'submit', value: 'deliver' }, '发回修改并通知主做'))
+  }
   if (!reviewing && reviewRepo) {
     buttons.push(h('button', { type: 'submit', value: 'auto_submit' }, '提交并自动评审'))
   }
@@ -165,13 +168,14 @@ function handoffForm(task: Task, guard: Guard, refresh: () => Promise<void>, rev
     if (buttons.some((button) => button.disabled)) return
     err.hidden = true
     const value = (event.submitter as HTMLButtonElement | null)?.value
-    const kind = (value === 'auto_submit' ? 'submit' : value) as TaskEventKind
+    const kind = (value === 'auto_submit' ? 'submit' : value === 'deliver' ? 'changes_requested' : value) as TaskEventKind
     if (!actions.includes(kind)) return
     if (kind !== 'approved' && !note.value.trim()) return showError(err, '请填写交付或评审说明。')
     buttons.forEach((button) => { button.disabled = true })
     try {
       await guard(api.taskEvent(task.id, { after: task.latest?.id ?? 0,
-        kind, revision: reviewing ? '' : rev.value.trim(), note: note.value.trim(), automatic: value === 'auto_submit' }))
+        kind, revision: reviewing ? '' : rev.value.trim(), note: note.value.trim(), automatic: value === 'auto_submit',
+        deliver: value === 'deliver' }))
       await refresh()
     } catch (error) {
       buttons.forEach((button) => { button.disabled = false })
@@ -190,12 +194,21 @@ function reviewResult(review: TaskReview) {
       h('ul', {}, ...review.commands.map((entry) => h('li', { class: 'mono' }, `${entry.exit_code} · ${entry.command}`)))) : null)
 }
 
+function deliveryStatus(delivery: NonNullable<TaskEvent['delivery']>) {
+  const label = {
+    pending: '待发送', sending: '正在发送', sent: '已送达主做 Codex',
+    failed: '发送失败', unknown: '送达状态待确认', superseded: '已由新提交结束投递',
+  }[delivery.state]
+  return delivery.detail ? `${label} · ${delivery.detail}` : label
+}
+
 function historyRow(event: TaskEvent) {
   return h('li', {}, h('strong', {}, eventText[event.kind]), ' · ',
     h('time', { class: 'hint', dateTime: new Date(event.created_at * 1000).toISOString() },
       new Date(event.created_at * 1000).toLocaleString()),
     h('div', { class: 'hint mono' }, event.revision),
     event.note ? h('p', { class: 'task-note' }, event.note) : null,
+    event.delivery ? h('p', { class: 'hint', role: 'status', 'data-delivery': event.id }, deliveryStatus(event.delivery)) : null,
     event.review ? reviewResult(event.review) : null)
 }
 
@@ -211,7 +224,7 @@ export function taskDetailView(id: number, guard: Guard) {
       const task = await guard(api.task(id))
       const latest = task.latest
       const header = heading('#/tasks', '← 任务', task.title)
-      const handoff = handoffForm(task, guard, refresh, task.review_repo)
+      const handoff = handoffForm(task, guard, refresh, task.review_repo, task.can_relay)
       const reload = h('button', { class: 'small secondary', type: 'button', onclick: () => void refresh() }, '刷新')
       header.append(h('span', { class: 'spacer' }), reload)
       mount(root, header,
@@ -225,6 +238,21 @@ export function taskDetailView(id: number, guard: Guard) {
             h('p', { class: 'hint' }, '暂无交接记录。')))
       if (reviewPending(latest?.review)) {
         timer = setTimeout(() => { if (root.isConnected) void refresh() }, 3000)
+      }
+      if (latest?.delivery && ['pending', 'sending'].includes(latest.delivery.state)) {
+        const line = root.querySelector<HTMLElement>(`[data-delivery="${latest.id}"]`)
+        const follow = async () => {
+          if (!line?.isConnected) return
+          try {
+            const current = (await guard(api.task(id))).history.find((event) => event.id === latest.id)?.delivery
+            if (!current || !line.isConnected) return
+            line.textContent = deliveryStatus(current)
+            if (['pending', 'sending'].includes(current.state)) setTimeout(() => void follow(), 3000)
+          } catch {
+            if (line.isConnected) setTimeout(() => void follow(), 6000)
+          }
+        }
+        setTimeout(() => void follow(), 3000)
       }
     } catch (error) {
       const line = errorLine()

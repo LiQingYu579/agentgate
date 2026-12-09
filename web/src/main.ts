@@ -15,6 +15,7 @@ import type { TaskTerminal } from './connection'
 const app = document.getElementById('app')!
 let me: User | null = null
 let cleanup: (() => void) | null = null // 离开页面时要做的清理（比如关闭终端连接）
+let wakeTerminal: (() => void) | null = null
 let afterLogin = '#/hosts'
 let version = ''
 
@@ -416,6 +417,9 @@ async function termView(id: number, session: string) {
   const v = terminalView(id, name, session, () => go(back), task)
   mount(app, v.root)
   cleanup = v.dispose
+  wakeTerminal = () => {
+    if (location.hash === currentHash && v.wake() === false) void route()
+  }
 }
 
 // ---------- 路由 ----------
@@ -423,6 +427,7 @@ async function termView(id: number, session: string) {
 async function route() {
   cleanup?.()
   cleanup = null
+  wakeTerminal = null
   const path = location.hash.replace(/^#/, '').split('?')[0] || '/'
 
   if (path === '/setup') return setupView()
@@ -453,4 +458,9 @@ async function route() {
 }
 
 window.addEventListener('hashchange', () => void route())
+navigator.serviceWorker?.addEventListener('message', (event) => {
+  if (event.data?.type === 'agentgate:notification-open' && event.data.hash === location.hash) {
+    wakeTerminal?.()
+  }
+})
 void route()

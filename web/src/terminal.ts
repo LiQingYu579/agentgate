@@ -192,5 +192,12 @@ export function terminalView(hostId: number, hostName: string, session: string, 
     conn.dispose()
     term.dispose()
   }
-  return { root, dispose }
+  return {
+    root, dispose,
+    wake: () => {
+      if (conn.status === 'error' || (task && conn.status === 'ended')) return false
+      conn.wake()
+      return true
+    },
+  }
 }

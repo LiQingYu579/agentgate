@@ -17,6 +17,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/LiQingYu579/agentgate/internal/relay"
 	"github.com/LiQingYu579/agentgate/internal/review"
 	"github.com/LiQingYu579/agentgate/internal/server"
 	"github.com/LiQingYu579/agentgate/internal/store"
@@ -105,6 +106,16 @@ func run() error {
 			return fmt.Errorf("配置自动评审: %w", err)
 		}
 	}
+	var sender *relay.Local
+	var relayHost, relayOwner int64
+	if socket := os.Getenv("AG_RELAY_TMUX_SOCKET"); socket != "" {
+		relayHost, _ = strconv.ParseInt(os.Getenv("AG_RELAY_HOST_ID"), 10, 64)
+		relayOwner, _ = strconv.ParseInt(os.Getenv("AG_RELAY_OWNER_ID"), 10, 64)
+		if !filepath.IsAbs(socket) || relayHost <= 0 || relayOwner <= 0 {
+			return errors.New("配置投递需要本机 tmux 套接字绝对路径、主机 ID 和账号 ID")
+		}
+		sender = &relay.Local{TmuxSocket: socket}
+	}
 	srv := server.New(server.Config{
 		Store:        st,
 		Vault:        v,
@@ -114,6 +125,9 @@ func run() error {
 		Version:      version,
 		Reviewer:     reviewer,
 		ReviewOwner:  reviewOwner,
+		Relay:        sender,
+		RelayOwner:   relayOwner,
+		RelayHost:    relayHost,
 	})
 
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
@@ -121,6 +135,11 @@ func run() error {
 	if reviewer != nil {
 		done := make(chan struct{})
 		go func() { defer close(done); srv.RunReviews(ctx) }()
+		defer func() { stop(); <-done }()
+	}
+	if sender != nil {
+		done := make(chan struct{})
+		go func() { defer close(done); srv.RunDeliveries(ctx) }()
 		defer func() { stop(); <-done }()
 	}
 	if subject := pushSubject(publicURL, os.Getenv("AG_WEB_PUSH_CONTACT")); subject != "" {
