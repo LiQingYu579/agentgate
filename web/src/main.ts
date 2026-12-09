@@ -23,6 +23,11 @@ function go(hash: string) {
   else location.hash = hash
 }
 
+function rememberReturnLink() {
+  const path = location.hash.replace(/^#/, '').split('?')[0]
+  if (/^\/term\/\d+\/[A-Za-z0-9_-]{1,64}$|^\/tasks(?:\/\d+)?$/.test(path)) afterLogin = location.hash
+}
+
 function errorBox() {
   const el = h('div', { class: 'error', hidden: true })
   return {
@@ -43,6 +48,7 @@ async function guarded<T>(p: Promise<T>): Promise<T> {
     return await p
   } catch (e) {
     if (e instanceof ApiError && e.status === 401) {
+      rememberReturnLink()
       me = null
       go('#/login')
     }
@@ -433,7 +439,7 @@ async function route() {
     }
   }
   if (!me) {
-    if (/^\/term\/\d+\/[A-Za-z0-9_-]{1,64}$|^\/tasks(?:\/\d+)?$/.test(path)) afterLogin = location.hash
+    rememberReturnLink()
     return path === '/login' ? loginView() : go('#/login')
   }
   if (path === '/login') return go('#/hosts')

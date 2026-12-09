@@ -40,3 +40,4 @@ jobs:
         run: if [ -f package-lock.json ]; then npm ci; else npm install; fi
       - run: npm run build
       - run: node test/push-worker.test.mjs
+      - run: node --test test/login-return.test.mjs
