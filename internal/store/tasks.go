@@ -19,6 +19,11 @@ CREATE TABLE IF NOT EXISTS tasks (
 	reviewer_identity TEXT NOT NULL
 );
 CREATE INDEX IF NOT EXISTS tasks_user ON tasks(user_id, id);
+CREATE TABLE IF NOT EXISTS task_workspaces (
+	task_id INTEGER PRIMARY KEY REFERENCES tasks(id) ON DELETE CASCADE,
+	repo TEXT NOT NULL,
+	base TEXT NOT NULL
+);
 CREATE TABLE IF NOT EXISTS task_events (
 	id INTEGER PRIMARY KEY AUTOINCREMENT,
 	task_id INTEGER NOT NULL REFERENCES tasks(id) ON DELETE CASCADE,
@@ -109,12 +114,18 @@ type TaskSession struct {
 }
 
 type Task struct {
-	ID       int64       `json:"id"`
-	Title    string      `json:"title"`
-	HostID   *int64      `json:"host_id"`
-	Lead     TaskSession `json:"lead"`
-	Reviewer TaskSession `json:"reviewer"`
-	Latest   *TaskEvent  `json:"latest"`
+	ID        int64          `json:"id"`
+	Title     string         `json:"title"`
+	HostID    *int64         `json:"host_id"`
+	Lead      TaskSession    `json:"lead"`
+	Reviewer  TaskSession    `json:"reviewer"`
+	Latest    *TaskEvent     `json:"latest"`
+	Workspace *TaskWorkspace `json:"-"`
+}
+
+type TaskWorkspace struct {
+	Repo string
+	Base string
 }
 
 type WorkbenchTask struct {
@@ -136,19 +147,20 @@ type TaskEvent struct {
 }
 
 const taskColumns = `t.id, t.title, t.host_id, t.lead_name, t.lead_identity,
-	       t.reviewer_name, t.reviewer_identity, e.id, e.kind, e.revision, e.note, e.created_at`
+	       t.reviewer_name, t.reviewer_identity, e.id, e.kind, e.revision, e.note, e.created_at, w.repo, w.base`
 
 const taskFrom = `
 	FROM tasks t
-	LEFT JOIN task_events e ON e.id = (SELECT id FROM task_events WHERE task_id = t.id ORDER BY id DESC LIMIT 1)`
+	LEFT JOIN task_events e ON e.id = (SELECT id FROM task_events WHERE task_id = t.id ORDER BY id DESC LIMIT 1)
+	LEFT JOIN task_workspaces w ON w.task_id = t.id`
 const taskSelect = `SELECT ` + taskColumns + taskFrom + ` WHERE t.user_id = ?`
 
 func scanTask(row interface{ Scan(...any) error }, extra ...any) (Task, error) {
 	var task Task
 	var id, created sql.NullInt64
-	var kind, revision, note sql.NullString
+	var kind, revision, note, repo, base sql.NullString
 	fields := []any{&task.ID, &task.Title, &task.HostID, &task.Lead.Name, &task.Lead.Identity,
-		&task.Reviewer.Name, &task.Reviewer.Identity, &id, &kind, &revision, &note, &created}
+		&task.Reviewer.Name, &task.Reviewer.Identity, &id, &kind, &revision, &note, &created, &repo, &base}
 	err := row.Scan(append(fields, extra...)...)
 	if errors.Is(err, sql.ErrNoRows) {
 		return Task{}, ErrNotFound
@@ -159,19 +171,39 @@ func scanTask(row interface{ Scan(...any) error }, extra ...any) (Task, error) {
 	if id.Valid {
 		task.Latest = &TaskEvent{ID: id.Int64, Kind: kind.String, Revision: revision.String, Note: note.String, CreatedAt: created.Int64}
 	}
+	if repo.Valid {
+		task.Workspace = &TaskWorkspace{Repo: repo.String, Base: base.String}
+	}
 	return task, nil
 }
 
 func (s *Store) CreateTask(ctx context.Context, owner, hostID int64, title string, lead, reviewer TaskSession) (int64, error) {
+	return s.CreateTaskWithWorkspace(ctx, owner, hostID, title, lead, reviewer, nil)
+}
+
+func (s *Store) CreateTaskWithWorkspace(ctx context.Context, owner, hostID int64, title string, lead, reviewer TaskSession, workspace *TaskWorkspace) (int64, error) {
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return 0, err
+	}
+	defer tx.Rollback()
 	var id int64
-	err := s.db.QueryRowContext(ctx, `
+	err = tx.QueryRowContext(ctx, `
 		INSERT INTO tasks(user_id, host_id, title, lead_name, lead_identity, reviewer_name, reviewer_identity)
 		SELECT user_id, id, ?, ?, ?, ?, ? FROM hosts WHERE user_id = ? AND id = ? RETURNING id`,
 		title, lead.Name, lead.Identity, reviewer.Name, reviewer.Identity, owner, hostID).Scan(&id)
 	if errors.Is(err, sql.ErrNoRows) {
 		return 0, ErrNotFound
 	}
-	return id, err
+	if err != nil {
+		return 0, err
+	}
+	if workspace != nil {
+		if _, err := tx.ExecContext(ctx, "INSERT INTO task_workspaces(task_id, repo, base) VALUES (?, ?, ?)", id, workspace.Repo, workspace.Base); err != nil {
+			return 0, err
+		}
+	}
+	return id, tx.Commit()
 }
 
 func (s *Store) ListTasks(ctx context.Context, owner int64) ([]WorkbenchTask, error) {

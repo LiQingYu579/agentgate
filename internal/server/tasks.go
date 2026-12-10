@@ -75,7 +75,18 @@ func (s *Server) handleCreateTask(w http.ResponseWriter, r *http.Request, u *sto
 		writeErr(w, http.StatusConflict, "tmux 会话已变化，请重新选择")
 		return
 	}
-	id, err := s.store.CreateTask(r.Context(), u.ID, host.ID, req.Title, req.Lead, req.Reviewer)
+	var workspace *store.TaskWorkspace
+	if s.canHandoff(u.ID, store.Task{HostID: &host.ID}) {
+		ctx, cancel := context.WithTimeout(r.Context(), 5*time.Second)
+		base, err := s.cfg.Reviewer.BaseRevision(ctx)
+		cancel()
+		if err != nil {
+			writeErr(w, http.StatusConflict, err.Error())
+			return
+		}
+		workspace = &store.TaskWorkspace{Repo: s.cfg.Reviewer.Repo, Base: base}
+	}
+	id, err := s.store.CreateTaskWithWorkspace(r.Context(), u.ID, host.ID, req.Title, req.Lead, req.Reviewer, workspace)
 	if err != nil {
 		s.writeTaskError(w, err)
 		return
@@ -125,12 +136,14 @@ func (s *Server) handleGetTask(w http.ResponseWriter, r *http.Request, u *store.
 		return
 	}
 	var command string
-	if s.canHandoff(u.ID, task) {
+	workspace := s.taskWorktree(id, task.Workspace)
+	canDispatch := s.canHandoff(u.ID, task) && (task.Workspace == nil || s.repositoryMatches(task.Workspace))
+	if canDispatch && (workspace == nil || workspace.Ready) {
 		switch {
 		case task.Latest == nil:
-			command = s.handoffCommand(id, 0, task.Lead.Identity)
+			command = s.handoffCommand(id, 0, task.Lead.Identity, task.Workspace)
 		case task.Latest.Kind == "changes_requested":
-			command = s.handoffCommand(id, task.Latest.ID, task.Lead.Identity)
+			command = s.handoffCommand(id, task.Latest.ID, task.Lead.Identity, task.Workspace)
 		}
 	}
 	reviewRepo := ""
@@ -146,7 +159,8 @@ func (s *Server) handleGetTask(w http.ResponseWriter, r *http.Request, u *store.
 		Handoffs       []store.TaskHandoff  `json:"handoffs,omitempty"`
 		CanDispatch    bool                 `json:"can_dispatch,omitempty"`
 		Dispatches     []store.TaskDispatch `json:"dispatches,omitempty"`
-	}{task, history, reviewRepo, s.canRelay(u.ID, task), command, handoffs, command != "" && task.Latest == nil, dispatches})
+		Worktree       *taskWorktree        `json:"worktree,omitempty"`
+	}{task, history, reviewRepo, s.canRelay(u.ID, task), command, handoffs, canDispatch && task.Latest == nil, dispatches, workspace})
 }
 
 func (s *Server) handleTaskDispatch(w http.ResponseWriter, r *http.Request, u *store.User) {
@@ -181,7 +195,16 @@ func (s *Server) handleTaskDispatch(w http.ResponseWriter, r *http.Request, u *s
 		writeErr(w, http.StatusConflict, err.Error())
 		return
 	}
-	dispatch, err := s.store.QueueDispatch(ctx, u.ID, s.cfg.RelayHost, id, target.Thread, s.cfg.Reviewer.Repo, req.Note)
+	cancel()
+	prepareCtx, stop := context.WithTimeout(r.Context(), 30*time.Second)
+	defer stop()
+	if task.Workspace != nil {
+		if _, err := s.prepareTaskWorktree(prepareCtx, task); err != nil {
+			writeErr(w, http.StatusConflict, err.Error())
+			return
+		}
+	}
+	dispatch, err := s.store.QueueDispatch(prepareCtx, u.ID, s.cfg.RelayHost, id, target.Thread, s.cfg.Reviewer.Repo, req.Note)
 	if errors.Is(err, store.ErrTaskConflict) {
 		writeErr(w, http.StatusConflict, "任务已有交付或派工记录，请刷新查看")
 		return
@@ -218,6 +241,22 @@ func (s *Server) handleTaskEvent(w http.ResponseWriter, r *http.Request, u *stor
 	if req.Kind == "submit" && !gitRevision.MatchString(req.Revision) {
 		writeErr(w, http.StatusBadRequest, "请填写完整 Git 提交号，可用 git rev-parse HEAD 获取")
 		return
+	}
+	if req.Kind == "submit" {
+		task, err := s.store.GetTask(r.Context(), u.ID, id)
+		if err != nil {
+			s.writeTaskError(w, err)
+			return
+		}
+		if task.Workspace != nil {
+			ctx, cancel := context.WithTimeout(r.Context(), 5*time.Second)
+			err := s.verifyTaskRevision(ctx, task, req.Revision)
+			cancel()
+			if err != nil {
+				writeErr(w, http.StatusConflict, err.Error())
+				return
+			}
+		}
 	}
 	reviewRepo := ""
 	if req.Automatic {

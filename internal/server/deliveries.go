@@ -40,23 +40,38 @@ func (s *Server) deliver(ctx context.Context, job store.DeliveryJob) {
 	defer cancel()
 	state, detail, turn := "pending", "等待原主做对话接回", ""
 	from := "pending"
+	dir := job.Repo
+	workspace := s.taskWorktree(job.TaskID, job.Workspace)
+	if workspace != nil {
+		dir = workspace.Directory
+	}
 	if job.Dispatch && (s.cfg.HandoffPlan == nil || s.cfg.Reviewer == nil || job.Repo != s.cfg.Reviewer.Repo) {
 		state, detail = "failed", "派工仓库配置已变化，请核对任务后重新派工"
-	} else if target, err := s.cfg.Relay.Resolve(deadline, job.Lead.Name, job.Lead.Identity); err == nil && target.Thread == job.Thread {
-		state, detail, turn = s.cfg.Relay.Deliver(deadline, target, s.deliveryPrompt(job), job.Repo, func() bool {
-			current, err := s.cfg.Relay.Resolve(deadline, job.Lead.Name, job.Lead.Identity)
-			if err != nil || current != target {
-				return false
-			}
-			claimed, err := s.store.SetDelivery(deadline, job, "pending", "sending", "", "")
-			if err != nil {
-				s.log.Printf("无法认领任务 %d 的投递: %v", job.TaskID, err)
-			}
-			if claimed {
-				from = "sending"
-			}
-			return claimed
-		})
+	} else if workspace != nil {
+		if !s.repositoryMatches(job.Workspace) || s.cfg.HandoffPlan == nil {
+			state, detail = "failed", "原任务的独立工作目录配置不可用"
+		} else if _, err := s.cfg.Reviewer.WorktreeHead(deadline, dir, workspace.Branch, workspace.Base); err != nil {
+			state, detail = "failed", err.Error()
+		}
+	}
+	if state == "pending" {
+		target, err := s.cfg.Relay.Resolve(deadline, job.Lead.Name, job.Lead.Identity)
+		if err == nil && target.Thread == job.Thread {
+			state, detail, turn = s.cfg.Relay.Deliver(deadline, target, s.deliveryPrompt(job, dir), dir, func() bool {
+				current, err := s.cfg.Relay.Resolve(deadline, job.Lead.Name, job.Lead.Identity)
+				if err != nil || current != target {
+					return false
+				}
+				claimed, err := s.store.SetDelivery(deadline, job, "pending", "sending", "", "")
+				if err != nil {
+					s.log.Printf("无法认领任务 %d 的投递: %v", job.TaskID, err)
+				}
+				if claimed {
+					from = "sending"
+				}
+				return claimed
+			})
+		}
 	}
 	if state == "" {
 		return
@@ -68,19 +83,21 @@ func (s *Server) deliver(ctx context.Context, job store.DeliveryJob) {
 	}
 }
 
-func (s *Server) deliveryPrompt(job store.DeliveryJob) string {
+func (s *Server) deliveryPrompt(job store.DeliveryJob, dir string) string {
 	if job.Dispatch {
 		return fmt.Sprintf("AgentGate 主做任务 %d「%s」。\n工作仓库 %s。请在此仓库完成下面的要求。\n\n任务要求\n%s\n\n完成代码改动、自测并创建本地 Git 提交后，运行以下交付命令。AgentGate 将检查这个提交并交给独立评审。\n%s",
-			job.TaskID, job.Title, job.Repo, job.Note, s.handoffCommand(job.TaskID, 0, job.Lead.Identity))
+			job.TaskID, job.Title, dir, job.Note, s.handoffCommand(job.TaskID, 0, job.Lead.Identity, job.Workspace))
 	}
 	repo := ""
-	if s.cfg.Reviewer != nil && s.cfg.ReviewOwner == s.cfg.RelayOwner {
+	if job.Workspace != nil {
+		repo = fmt.Sprintf("请在本任务独立工作目录 %s 中修改，继续使用该任务的 Git 分支。\n", dir)
+	} else if s.cfg.Reviewer != nil && s.cfg.ReviewOwner == s.cfg.RelayOwner {
 		repo = fmt.Sprintf("本任务配置的评审仓库为 %s。\n", s.cfg.Reviewer.Repo)
 	}
 	message := fmt.Sprintf("AgentGate 评审发回修改。\n被评审的 Git 提交 %s。\n%s先核对仓库和提交，再按意见修改并运行相关测试。报告实际结果和新提交。\n\n评审意见\n%s",
 		job.Revision, repo, job.Note)
 	if s.cfg.HandoffPlan != nil {
-		message += "\n\n如果本轮确实修改并创建了新提交，完成后运行以下交付命令。AgentGate 将自测该提交并派发复核。\n" + s.handoffCommand(job.TaskID, job.ID, job.Lead.Identity)
+		message += "\n\n如果本轮确实修改并创建了新提交，完成后运行以下交付命令。AgentGate 将自测该提交并派发复核。\n" + s.handoffCommand(job.TaskID, job.ID, job.Lead.Identity, job.Workspace)
 	}
 	return message
 }

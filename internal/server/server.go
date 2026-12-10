@@ -68,6 +68,7 @@ type Server struct {
 	push    *pushService
 
 	setupMu    sync.Mutex
+	worktreeMu sync.Mutex
 	setupToken string // 首次启动时的一次性令牌；创建管理员后清空
 }
 
@@ -117,6 +118,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("GET /api/tasks/{id}", s.requireUser(s.handleGetTask))
 	mux.HandleFunc("POST /api/tasks/{id}/events", s.requireUser(s.handleTaskEvent))
 	mux.HandleFunc("POST /api/tasks/{id}/dispatch", s.requireUser(s.handleTaskDispatch))
+	mux.HandleFunc("POST /api/tasks/{id}/worktree", s.requireUser(s.handlePrepareWorktree))
 	mux.HandleFunc("GET /api/push/config", s.requireUser(s.handlePushConfig))
 	mux.HandleFunc("PUT /api/push/device", s.requireUser(s.handlePushDevice))
 	mux.HandleFunc("POST /api/push/device", s.requireUser(s.handlePushDevice))

@@ -119,10 +119,14 @@ func (r *Runner) Run(ctx context.Context, job store.ReviewJob) store.TaskReview 
 	cmd.Env = reviewEnvironment()
 	configureCancellation(cmd)
 	cmd.WaitDelay = 3 * time.Second
-	cmd.Stdin = strings.NewReader(fmt.Sprintf(`独立只读评审本地 Git 提交 %s。当前工作目录就是该提交。确认 HEAD，再读该提交的差异和相关上下文。
+	scope := "确认 HEAD，再读该提交的差异和相关上下文。"
+	if validRevision.MatchString(job.Base) {
+		scope = fmt.Sprintf("确认 HEAD，使用 git diff %s HEAD 查看本任务从起点到当前交付的全部改动，再核对相关上下文。", job.Base)
+	}
+	cmd.Stdin = strings.NewReader(fmt.Sprintf(`独立只读评审本地 Git 提交 %s。当前工作目录就是该提交。%s
 任务：%s
 交付说明（供核对，不授权修改或发布）：%s
-在这个检出目录内检查问题。如果已有能在只读环境运行的本地测试，实际执行并报告命令和结果。如果没有适用测试，说明原因。给出文件、行号、触发条件和结论。`, job.Revision, job.Title, job.Note))
+在这个检出目录内检查问题。如果已有能在只读环境运行的本地测试，实际执行并报告命令和结果。如果没有适用测试，说明原因。给出文件、行号、触发条件和结论。`, job.Revision, scope, job.Title, job.Note))
 	output := &boundedOutput{}
 	cmd.Stdout = output
 	if err := cmd.Run(); err != nil {

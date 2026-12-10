@@ -33,6 +33,7 @@ type ReviewJob struct {
 	Revision     string
 	Title        string
 	Note         string
+	Base         string
 }
 
 // ResetInterruptedReviews preserves which submissions were interrupted. It does
@@ -53,7 +54,9 @@ func (s *Store) ClaimReview(ctx context.Context, owner int64, repo string) (Revi
 	) RETURNING submission_id,
 		(SELECT revision FROM task_events WHERE id = submission_id),
 		(SELECT t.title FROM tasks t JOIN task_events e ON e.task_id = t.id WHERE e.id = submission_id),
-		(SELECT note FROM task_events WHERE id = submission_id)`, time.Now().Unix(), owner, repo).Scan(&job.SubmissionID, &job.Revision, &job.Title, &job.Note)
+		(SELECT note FROM task_events WHERE id = submission_id),
+		COALESCE((SELECT w.base FROM task_workspaces w JOIN task_events e ON e.task_id = w.task_id
+			WHERE e.id = submission_id), '')`, time.Now().Unix(), owner, repo).Scan(&job.SubmissionID, &job.Revision, &job.Title, &job.Note, &job.Base)
 	if errors.Is(err, sql.ErrNoRows) {
 		return ReviewJob{}, ErrNotFound
 	}

@@ -91,6 +91,14 @@ export interface TaskDetail extends Task {
   handoffs?: TaskHandoff[]
   can_dispatch?: boolean
   dispatches?: TaskDispatch[]
+  worktree?: TaskWorktree
+}
+
+export interface TaskWorktree {
+  directory: string
+  branch: string
+  base: string
+  ready: boolean
 }
 
 export interface WorkbenchTask extends Task {
@@ -150,6 +158,7 @@ export const api = {
   tasks: () => request<WorkbenchTask[]>('GET', '/api/tasks'),
   task: (id: number) => request<TaskDetail>('GET', `/api/tasks/${id}`),
   dispatchTask: (id: number, note: string) => request<{ id: number }>('POST', `/api/tasks/${id}/dispatch`, { note }),
+  prepareWorktree: (id: number) => request<TaskWorktree>('POST', `/api/tasks/${id}/worktree`),
   createTask: (data: { title: string; host_id: number; lead: TaskSession; reviewer?: TaskSession }) =>
     request<{ id: number }>('POST', '/api/tasks', data),
   taskEvent: (id: number, data: { after: number; kind: TaskEventKind; revision: string; note: string; automatic?: boolean; deliver?: boolean }) =>

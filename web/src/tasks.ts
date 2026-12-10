@@ -390,6 +390,33 @@ function handoffCommand(command?: string) {
     field('本轮交付命令', input))
 }
 
+function worktreeDetails(task: TaskDetail) {
+  const workspace = task.worktree
+  if (!workspace) return null
+  return disclosure(`工作目录 · ${workspace.branch}`, 'worktree',
+    h('p', { class: 'hint' }, '起点 ', h('code', { title: workspace.base }, workspace.base.slice(0, 12))),
+    workspace.ready ? h('p', { class: 'task-note mono' }, workspace.directory) :
+      h('p', { class: 'hint' }, '派工时会自动准备这个任务的独立目录。'))
+}
+
+function prepareWorktree(task: TaskDetail, guard: Guard, refresh: () => Promise<void>) {
+  if (!task.worktree || task.worktree.ready || (task.latest && task.latest.kind !== 'changes_requested')) return null
+  const error = errorLine()
+  const prepare = h('button', { type: 'button', class: 'secondary', onclick: async () => {
+    prepare.disabled = true
+    error.hidden = true
+    try {
+      await guard(api.prepareWorktree(task.id))
+      await refresh()
+    } catch (err) {
+      showError(error, err)
+    } finally {
+      prepare.disabled = false
+    }
+  } }, '准备独立工作目录')
+  return h('div', {}, prepare, error)
+}
+
 function elapsed(from: number, to: number) {
   const seconds = Math.max(0, Math.floor(to - from))
   if (seconds < 60) return `${seconds} 秒`
@@ -490,6 +517,7 @@ export function taskDetailView(id: number, guard: Guard) {
       const sections = [header, stale,
         h('section', { class: 'card task-current', 'aria-label': '任务进度' },
           taskProgress(task, attempt, submission),
+          worktreeDetails(task),
           dispatchSection(task, guard, refresh),
           commandResults(attempt?.commands, '交付检查及退出码', `check-${attempt?.id}`),
           latest?.kind === 'submit' ? manualForm : null,
@@ -498,8 +526,9 @@ export function taskDetailView(id: number, guard: Guard) {
           roleCard(task, 'lead', '主做'),
           disclosure('手动交接', 'tools',
             roleCard(task, 'reviewer', '评审'),
+            prepareWorktree(task, guard, refresh),
             handoffCommand(task.handoff_command),
-            latest?.kind !== 'submit' ? manualForm : null))]
+            latest?.kind !== 'submit' && (!task.worktree || task.worktree.ready) ? manualForm : null))]
       if (task.history.length) {
         sections.push(h('section', { class: 'card' },
           disclosure(`交接记录（${task.history.length} 条）`, 'history',

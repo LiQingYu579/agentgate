@@ -19,10 +19,12 @@ type DeliveryJob struct {
 	Dispatch                            bool
 	Lead                                TaskSession
 	Title, Thread, Repo, Revision, Note string
+	Workspace                           *TaskWorkspace
 }
 
 func (s *Store) NextDelivery(ctx context.Context, owner, host int64) (DeliveryJob, error) {
 	var job DeliveryJob
+	var repo, base sql.NullString
 	err := s.db.QueryRowContext(ctx, `
 		WITH pending(id, task_id, dispatch, thread, repo, revision, note, checked_at, created_at) AS (
 			SELECT e.id, e.task_id, 0, d.thread, '', e.revision, e.note, d.checked_at, e.created_at
@@ -34,12 +36,16 @@ func (s *Store) NextDelivery(ctx context.Context, owner, host int64) (DeliveryJo
 			FROM task_dispatches d WHERE d.state = 'pending' AND NOT EXISTS (
 				SELECT 1 FROM task_events e WHERE e.task_id = d.task_id)
 		)
-		SELECT d.id, t.id, d.dispatch, t.lead_name, t.lead_identity, t.title, d.thread, d.repo, d.revision, d.note
+		SELECT d.id, t.id, d.dispatch, t.lead_name, t.lead_identity, t.title, d.thread, d.repo, d.revision, d.note, w.repo, w.base
 		FROM pending d JOIN tasks t ON d.task_id = t.id
+		LEFT JOIN task_workspaces w ON w.task_id = t.id
 		WHERE t.user_id = ? AND t.host_id = ? AND d.checked_at < ?
 		ORDER BY d.checked_at, d.created_at, d.dispatch, d.id LIMIT 1`, owner, host, time.Now().Add(-3*time.Second).Unix()).
 		Scan(&job.ID, &job.TaskID, &job.Dispatch, &job.Lead.Name, &job.Lead.Identity, &job.Title,
-			&job.Thread, &job.Repo, &job.Revision, &job.Note)
+			&job.Thread, &job.Repo, &job.Revision, &job.Note, &repo, &base)
+	if repo.Valid {
+		job.Workspace = &TaskWorkspace{Repo: repo.String, Base: base.String}
+	}
 	if errors.Is(err, sql.ErrNoRows) {
 		err = ErrNotFound
 	}

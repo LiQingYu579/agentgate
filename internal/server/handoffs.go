@@ -27,15 +27,22 @@ func (s *Server) canHandoff(owner int64, task store.Task) bool {
 	return s.cfg.HandoffPlan != nil && s.cfg.Reviewer != nil && owner == s.cfg.ReviewOwner && s.canRelay(owner, task)
 }
 
-func (s *Server) handoffProof(id, after int64, identity string) []byte {
+func (s *Server) handoffProof(id, after int64, identity string, workspace *store.TaskWorkspace) []byte {
 	mac := hmac.New(sha256.New, s.cfg.HandoffKey)
 	fmt.Fprintf(mac, "%d\n%d\n%d\n%d\n%s\n%s", s.cfg.ReviewOwner, s.cfg.RelayHost, id, after, identity, s.cfg.Reviewer.Repo)
+	if workspace != nil {
+		fmt.Fprintf(mac, "\n%s\n%s", s.taskWorktree(id, workspace).Directory, workspace.Base)
+	}
 	return mac.Sum(nil)
 }
 
-func (s *Server) handoffCommand(id, after int64, identity string) string {
-	proof := base64.RawURLEncoding.EncodeToString(s.handoffProof(id, after, identity))
-	return fmt.Sprintf("cd %s && %s handoff --socket %s --task %d --after %d --proof %s", sshx.QuoteShell(s.cfg.Reviewer.Repo),
+func (s *Server) handoffCommand(id, after int64, identity string, workspace *store.TaskWorkspace) string {
+	proof := base64.RawURLEncoding.EncodeToString(s.handoffProof(id, after, identity, workspace))
+	dir := s.cfg.Reviewer.Repo
+	if worktree := s.taskWorktree(id, workspace); worktree != nil {
+		dir = worktree.Directory
+	}
+	return fmt.Sprintf("cd %s && %s handoff --socket %s --task %d --after %d --proof %s", sshx.QuoteShell(dir),
 		sshx.QuoteShell(s.cfg.HandoffBinary), sshx.QuoteShell(s.cfg.HandoffSocket), id, after, proof)
 }
 
@@ -57,7 +64,7 @@ func (s *Server) handleHandoff(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if req.Task <= 0 || req.After < 0 || !gitRevision.MatchString(req.Revision) ||
-		!filepath.IsAbs(req.Repo) || filepath.Clean(req.Repo) != s.cfg.Reviewer.Repo {
+		!filepath.IsAbs(req.Repo) {
 		writeErr(w, http.StatusBadRequest, "请在该任务配置的评审仓库内交付一个本地提交")
 		return
 	}
@@ -72,8 +79,16 @@ func (s *Server) handleHandoff(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusForbidden, "当前任务未启用主做自动交付")
 		return
 	}
+	dir := s.cfg.Reviewer.Repo
+	if workspace := s.taskWorktree(task.ID, task.Workspace); workspace != nil {
+		dir = workspace.Directory
+	}
+	if filepath.Clean(req.Repo) != dir {
+		writeErr(w, http.StatusConflict, "请在此任务自己的 Git 工作目录交付")
+		return
+	}
 	proof, err := base64.RawURLEncoding.DecodeString(req.Proof)
-	if err != nil || !hmac.Equal(proof, s.handoffProof(task.ID, req.After, task.Lead.Identity)) {
+	if err != nil || !hmac.Equal(proof, s.handoffProof(task.ID, req.After, task.Lead.Identity, task.Workspace)) {
 		writeErr(w, http.StatusForbidden, "交付凭证无效，请使用该任务当前提供的命令")
 		return
 	}
@@ -81,8 +96,8 @@ func (s *Server) handleHandoff(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusConflict, "请让原主做 Codex 接回任务绑定的终端")
 		return
 	}
-	if !s.cfg.Reviewer.HasRevision(ctx, req.Revision) {
-		writeErr(w, http.StatusBadRequest, "评审仓库中找不到该提交")
+	if err := s.verifyTaskRevision(ctx, task, req.Revision); err != nil {
+		writeErr(w, http.StatusConflict, err.Error())
 		return
 	}
 	id, err := s.store.QueueHandoff(ctx, s.cfg.ReviewOwner, s.cfg.RelayHost, task.ID, req.After, s.cfg.Reviewer.Repo, req.Revision)
