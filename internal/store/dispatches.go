@@ -8,13 +8,14 @@ import (
 )
 
 type TaskDispatch struct {
-	ID   int64  `json:"id"`
-	Note string `json:"note"`
+	CreatedAt int64  `json:"created_at"`
+	ID        int64  `json:"id"`
+	Note      string `json:"note"`
 	TaskDelivery
 }
 
 func (s *Store) TaskDispatches(ctx context.Context, owner, id int64) ([]TaskDispatch, error) {
-	rows, err := s.db.QueryContext(ctx, `SELECT d.id, d.note, d.state, d.detail, d.turn
+	rows, err := s.db.QueryContext(ctx, `SELECT d.id, d.note, d.state, d.detail, d.turn, d.checked_at, d.created_at
 		FROM task_dispatches d JOIN tasks t ON t.id = d.task_id
 		WHERE t.user_id = ? AND t.id = ? ORDER BY d.id DESC`, owner, id)
 	if err != nil {
@@ -24,7 +25,7 @@ func (s *Store) TaskDispatches(ctx context.Context, owner, id int64) ([]TaskDisp
 	var dispatches []TaskDispatch
 	for rows.Next() {
 		var d TaskDispatch
-		if err := rows.Scan(&d.ID, &d.Note, &d.State, &d.Detail, &d.Turn); err != nil {
+		if err := rows.Scan(&d.ID, &d.Note, &d.State, &d.Detail, &d.Turn, &d.CheckedAt, &d.CreatedAt); err != nil {
 			return nil, err
 		}
 		dispatches = append(dispatches, d)

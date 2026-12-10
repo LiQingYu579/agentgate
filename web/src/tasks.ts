@@ -1,5 +1,6 @@
-import { api, type Host, type Task, type TaskDetail, type TaskEvent, type TaskEventKind, type TaskHandoff, type TaskReview, type TaskRole, type TaskSession } from './api'
+import { api, ApiError, type Host, type Task, type TaskDetail, type TaskEvent, type TaskEventKind, type TaskHandoff, type TaskReview, type TaskRole, type TaskSession } from './api'
 import { h, mount } from './dom'
+import { formatReviewReport } from './review-report'
 
 type Guard = <T>(request: Promise<T>) => Promise<T>
 
@@ -156,15 +157,17 @@ function handoffForm(task: Task, guard: Guard, refresh: () => Promise<void>, rev
   const note = h('textarea', { rows: 4, maxLength: 3000 })
   const err = errorLine()
   const actions: TaskEventKind[] = reviewing ? ['changes_requested', 'approved'] : ['submit']
-  const buttons = actions.map((kind) => h('button', { type: 'submit', value: kind }, eventText[kind]))
+  const buttons = actions.map((kind) => h('button', { type: 'submit', value: kind,
+    class: reviewing && kind === 'changes_requested' ? 'secondary' : undefined }, eventText[kind]))
   if (reviewing && canRelay) {
-    buttons.push(h('button', { type: 'submit', value: 'deliver' }, '发回修改并通知主做'))
+    buttons.push(h('button', { type: 'submit', value: 'deliver', class: 'secondary' }, '发回修改并通知主做'))
   }
   if (!reviewing && reviewRepo) {
     buttons.push(h('button', { type: 'submit', value: 'auto_submit' }, '提交并自动评审'))
   }
-  const form = h('form', { class: 'card' }, h('h2', {}, reviewing ? '记录评审结果' : '交给评审'),
-    reviewing ? null : field('完整 Git 提交号', rev),
+  const form = h('form', { class: 'task-form' },
+    reviewing ? h('p', { class: 'hint' }, '本次操作针对 ', h('code', { class: 'mono' }, task.latest!.revision))
+      : field('完整 Git 提交号', rev),
     field(reviewing ? '评审意见（通过时可留空）' : '改动与验证说明', note), err,
     !reviewing && reviewRepo ? h('p', { class: 'hint' }, `自动评审仓库 ${reviewRepo} · Codex 将检查指定提交`) : null,
     h('div', { class: 'task-actions' }, ...buttons))
@@ -184,19 +187,34 @@ function handoffForm(task: Task, guard: Guard, refresh: () => Promise<void>, rev
       await refresh()
     } catch (error) {
       buttons.forEach((button) => { button.disabled = false })
-      showError(err, error)
+      if (value === 'deliver' && error instanceof ApiError && error.status === 409) {
+        showError(err, '无法通知主做。请核对当前提交号，再点「发回修改」保存意见，随后手动转达。')
+      } else {
+        showError(err, error)
+      }
     }
   })
   return form
 }
 
-function reviewResult(review: TaskReview) {
+function commandResults(commands: TaskReview['commands'], label: string, key: string) {
+  if (!commands?.length) return null
+  return disclosure(label, key, h('ul', { class: 'task-command-list' },
+    ...commands.map(({ command, exit_code: code }) => h('li', {},
+      h('span', { class: code === 0 ? 'task-command-ok' : 'error' }, code === 0 ? '通过 · 0' : `退出码 ${code}`),
+      h('code', {}, command)))))
+}
+
+function disclosure(title: string, key: string, ...children: (HTMLElement | null)[]) {
+  return h('details', { class: 'task-disclosure', 'data-disclosure': key }, h('summary', {}, title), ...children)
+}
+
+function reviewResult(review: TaskReview, id: number) {
   const title = review.state === 'completed' ? '自动评审报告' : reviewText[review.state]
-  return h('div', { class: 'task-review' }, h('strong', {}, title),
-    review.result ? h('p', { class: 'task-note' }, review.result) : null,
+  return h('section', { class: 'task-review' }, h('h3', {}, title),
+    review.result ? formatReviewReport(review.result) : null,
     review.error ? h('p', { class: 'error' }, review.error) : null,
-    review.commands?.length ? h('details', {}, h('summary', {}, '实际命令及退出码'),
-      h('ul', {}, ...review.commands.map((entry) => h('li', { class: 'mono' }, `${entry.exit_code} · ${entry.command}`)))) : null)
+    commandResults(review.commands, '评审执行的命令及退出码', `review-${id}`))
 }
 
 function deliveryStatus(delivery: NonNullable<TaskEvent['delivery']>) {
@@ -207,14 +225,22 @@ function deliveryStatus(delivery: NonNullable<TaskEvent['delivery']>) {
   return delivery.detail ? `${label} · ${delivery.detail}` : label
 }
 
-function historyRow(event: TaskEvent) {
-  return h('li', {}, h('strong', {}, eventText[event.kind]), ' · ',
-    h('time', { class: 'hint', dateTime: new Date(event.created_at * 1000).toISOString() },
-      new Date(event.created_at * 1000).toLocaleString()),
+function historyRow(event: TaskEvent, current: boolean) {
+  const date = new Date(event.created_at * 1000)
+  const content = disclosure(`${eventText[event.kind]} · ${event.revision.slice(0, 7)} · ${date.toLocaleString()}`, `event-${event.id}`,
     h('div', { class: 'hint mono' }, event.revision),
     event.note ? h('p', { class: 'task-note' }, event.note) : null,
-    event.delivery ? h('p', { class: 'hint', role: 'status', 'data-delivery': event.id }, deliveryStatus(event.delivery)) : null,
-    event.review ? reviewResult(event.review) : null)
+    event.delivery ? h('p', { class: 'hint', role: 'status', 'data-delivery': event.id }, deliveryStatus(event.delivery)) : null)
+  if (event.review && !current) {
+    const review = event.review
+    const openReport = () => {
+      if (!content.open) return
+      content.append(reviewResult(review, event.id))
+      content.removeEventListener('toggle', openReport)
+    }
+    content.addEventListener('toggle', openReport)
+  }
+  return h('li', {}, content)
 }
 
 function dispatchSection(task: TaskDetail, guard: Guard, refresh: () => Promise<void>) {
@@ -246,47 +272,94 @@ function dispatchSection(task: TaskDetail, guard: Guard, refresh: () => Promise<
       }
     })
   }
-  return h('section', { class: 'card', 'aria-label': '主做派工' }, h('h2', {}, '主做派工'), form,
-    history.length ? h('ol', { class: 'task-history' }, ...history.map((attempt) =>
+  return h('div', {}, form,
+    history.length ? disclosure('派工记录', 'dispatch', h('ol', { class: 'task-history' }, ...history.map((attempt) =>
       h('li', {},
         h('strong', { role: 'status' }, deliveryStatus(attempt)),
-        h('p', { class: 'task-note' }, attempt.note)))) : null)
+        h('p', { class: 'task-note' }, attempt.note))))) : null)
 }
 
-function leadHandoff(task: TaskDetail) {
-  if (!task.handoff_command && !task.handoffs?.length) return null
-  const command = task.handoff_command
+function handoffCommand(command?: string) {
+  if (!command) return null
   const input = h('textarea', { rows: 3, readOnly: true, spellcheck: false, class: 'mono' })
-  if (command) {
-    input.value = command
-    input.addEventListener('click', () => input.select())
-  }
-  return h('section', { class: 'card' }, h('h2', {}, '主做自动交付'),
-    command ? h('p', { class: 'hint' }, '让主做 Codex 在完成 Git 提交后运行下面的命令。自测通过后会自动开始独立评审。') : null,
-    command ? field('交付命令', input) : null,
-    ...((task.handoffs ?? []).map((job) => h('div', { class: 'task-review' },
-      h('strong', { role: 'status' }, handoffText[job.state]),
-      h('div', { class: 'hint mono' }, job.revision),
-      job.error ? h('p', { class: 'error' }, job.error) : null,
-      job.commands?.length ? h('details', {}, h('summary', {}, '实际自测命令及退出码'),
-        h('ul', {}, ...job.commands.map((entry) => h('li', { class: 'mono' }, `${entry.exit_code} · ${entry.command}`)))) : null))))
+  input.value = command
+  input.addEventListener('click', () => input.select())
+  return disclosure('交付命令', 'handoff-command',
+    h('p', { class: 'hint' }, '手动交给主做时，将此命令随需求发送。主做完成 Git 提交后执行。'),
+    field('本轮交付命令', input))
+}
+
+function elapsed(from: number, to: number) {
+  const seconds = Math.max(0, Math.floor(to - from))
+  if (seconds < 60) return `${seconds} 秒`
+  const minutes = Math.floor(seconds / 60)
+  if (minutes < 60) return `${minutes} 分 ${seconds % 60} 秒`
+  return `${Math.floor(minutes / 60)} 小时 ${minutes % 60} 分`
+}
+
+function timing(label: string, from?: number, to?: number, running = false) {
+  if (!from || (!to && !running)) return null
+  const value = elapsed(from, to ?? Date.now() / 1000)
+  return h('span', { class: 'task-timing', 'data-since': running && !to ? from : undefined },
+    label, ' ', h('span', { class: 'task-timing-value' }, value))
+}
+
+function taskProgress(task: TaskDetail, attempt?: TaskHandoff, submission?: TaskEvent) {
+  const { latest } = task
+  const dispatch = task.dispatches?.[0]
+  const returned = latest?.kind === 'changes_requested' ? latest :
+    task.history.find((event) => event.kind === 'changes_requested' && event.id < (submission?.id ?? 0))
+  const delivery = returned ? returned.delivery : dispatch
+  const sentAt = delivery?.state === 'sent' ? delivery.checked_at : undefined
+  const active = attempt?.state === 'running' || attempt?.state === 'queued'
+  const review = submission?.review
+  const waiting = !submission && !attempt?.queued_at
+  const stages = [
+    timing('派工排队', returned?.created_at ?? dispatch?.created_at, sentAt, waiting &&
+      (delivery?.state === 'pending' || delivery?.state === 'sending')),
+    timing(returned ? '等主做修改' : '等主做交付', sentAt, attempt?.queued_at, waiting && !attempt),
+    timing('自测排队', attempt?.queued_at, attempt?.started_at ?? attempt?.finished_at, attempt?.state === 'queued'),
+    timing('网关自测', attempt?.started_at, attempt?.finished_at, attempt?.state === 'running'),
+    review ? timing('评审排队', submission?.created_at, review.started_at ?? review.finished_at, review.state === 'queued') : null,
+    timing('独立评审', review?.started_at, review?.finished_at, review?.state === 'running'),
+  ].filter((node) => node !== null)
+  const status = attempt && (active || attempt.state === 'failed') ? handoffText[attempt.state] :
+    waiting && delivery && delivery.state !== 'sent' && delivery.state !== 'superseded' ? deliveryStatus(delivery) :
+    latest ? stage(task) : dispatch?.state === 'sent' ? '等主做交付' :
+      task.can_dispatch ? '等你派工' : '等主做提交'
+  const revision = active || attempt?.state === 'failed' ? attempt.revision : latest?.revision
+  return h('div', { class: 'task-status' },
+    h('h2', { role: 'status' }, status),
+    revision ? h('p', { class: 'task-revision' }, h('code', {}, revision)) : null,
+    stages.length ? h('div', { class: 'task-timings', 'aria-label': '各阶段耗时' }, ...stages) : null,
+    attempt?.error ? h('p', { class: 'error' }, attempt.error) : null)
 }
 
 export function taskDetailView(id: number, guard: Guard) {
   const root = h('div', { class: 'page' }, heading('#/tasks', '← 任务', '正在加载…'))
   let timer: ReturnType<typeof setTimeout> | undefined
   let loading = false
+  let refreshRequested = false
   let rendered = ''
   let manualForm: HTMLFormElement | null = null
   let lastRound: number | undefined
+  const stale = h('p', { class: 'error', role: 'status', hidden: true }, '暂未获取最新状态，正在重试。')
   const refresh = async () => {
-    if (loading) return
+    if (loading) {
+      refreshRequested = true
+      return
+    }
     loading = true
     clearTimeout(timer)
     try {
       const task = await guard(api.task(id))
       const latest = task.latest
-      const active = task.handoffs?.find((job) => job.state === 'queued' || job.state === 'running')
+      const submission = latest?.kind === 'submit' ? latest : latest?.kind === 'approved'
+        ? task.history.find((entry) => entry.kind === 'submit' && entry.revision === latest.revision) : undefined
+      const attempt = task.handoffs?.find((job) => submission
+        ? job.submission_id === submission.id
+        : job.after_event === (latest?.id ?? 0) && job.state !== 'superseded')
+      const active = attempt?.state === 'running' || attempt?.state === 'queued'
       const dispatch = task.dispatches?.[0]
       const shouldPoll = task.handoff_command || active || reviewPending(latest?.review) ||
         latest?.delivery?.state === 'pending' || latest?.delivery?.state === 'sending' ||
@@ -294,8 +367,14 @@ export function taskDetailView(id: number, guard: Guard) {
       if (shouldPoll) {
         timer = setTimeout(() => { if (root.isConnected) void refresh() }, 3000)
       }
+      stale.hidden = true
       const key = JSON.stringify(task)
-      if (key === rendered) return
+      if (key === rendered) {
+        for (const node of root.querySelectorAll<HTMLElement>('[data-since]')) {
+          node.querySelector('.task-timing-value')!.textContent = elapsed(Number(node.dataset.since), Date.now() / 1000)
+        }
+        return
+      }
       rendered = key
       const header = heading('#/tasks', '← 任务', task.title)
       const round = latest?.id ?? 0
@@ -303,25 +382,46 @@ export function taskDetailView(id: number, guard: Guard) {
         manualForm = handoffForm(task, guard, refresh, task.review_repo, task.can_relay)
         lastRound = round
       }
-      const automatic = leadHandoff(task)
-      const assignment = dispatchSection(task, guard, refresh)
       const reload = h('button', { class: 'small secondary', type: 'button', onclick: () => void refresh() }, '刷新')
       header.append(h('span', { class: 'spacer' }), reload)
-      mount(root, header,
-        h('section', { class: 'card', 'aria-label': '任务进度' },
-          h('strong', { role: 'status' }, active ? handoffText[active.state] :
-            !latest && dispatch?.state === 'sent' ? '等主做交付' : stage(task)),
-          latest ? h('span', { class: 'hint mono' }, latest.revision) : null,
-          roleCard(task, 'lead', '主做'), roleCard(task, 'reviewer', '评审')),
-        ...(assignment ? [assignment] : []),
-        ...(automatic ? [automatic] : []),
-        ...(manualForm ? [manualForm] : []),
-        h('section', { class: 'card' }, h('h2', {}, '交接记录'),
-          task.history.length ? h('ol', { class: 'task-history' }, ...task.history.map(historyRow)) :
-            h('p', { class: 'hint' }, '暂无交接记录。')))
+      const focused = document.activeElement
+      const opened = new Set(Array.from(root.querySelectorAll<HTMLDetailsElement>('details[open]'), (node) => node.dataset.disclosure))
+      const sections = [header, stale,
+        h('section', { class: 'card task-current', 'aria-label': '任务进度' },
+          taskProgress(task, attempt, submission),
+          dispatchSection(task, guard, refresh),
+          commandResults(attempt?.commands, '交付检查及退出码', `check-${attempt?.id}`),
+          latest?.kind === 'submit' ? manualForm : null,
+          submission?.review ? reviewResult(submission.review, submission.id) : null),
+        h('section', { class: 'card task-tools' },
+          roleCard(task, 'lead', '主做'),
+          disclosure('手动交接', 'tools',
+            roleCard(task, 'reviewer', '评审'),
+            handoffCommand(task.handoff_command),
+            latest?.kind !== 'submit' ? manualForm : null))]
+      if (task.history.length) {
+        sections.push(h('section', { class: 'card' },
+          disclosure(`交接记录（${task.history.length} 条）`, 'history',
+            h('ol', { class: 'task-history' },
+              ...task.history.map((event) => historyRow(event, event.id === submission?.id))))))
+      }
+      const earlierChecks = task.handoffs?.filter((job) => job.id !== attempt?.id && job.state !== 'passed') ?? []
+      if (earlierChecks.length) {
+        sections.push(h('section', { class: 'card' }, disclosure('其他交付检查', 'other-checks',
+          ...earlierChecks.map((job) => h('div', { class: 'task-review' },
+            h('strong', {}, handoffText[job.state]), h('p', { class: 'hint mono' }, job.revision),
+            job.error ? h('p', { class: 'error' }, job.error) : null,
+            commandResults(job.commands, '交付检查及退出码', `check-${job.id}`))))))
+      }
+      mount(root, ...sections)
+      for (const node of root.querySelectorAll<HTMLDetailsElement>('details[data-disclosure]')) {
+        node.open = opened.has(node.dataset.disclosure)
+      }
+      if (focused instanceof HTMLElement && root.contains(focused)) focused.focus({ preventScroll: true })
     } catch (error) {
       // A transient polling failure should not replace a visible form or draft.
       if (rendered) {
+        stale.hidden = false
         timer = setTimeout(() => { if (root.isConnected) void refresh() }, 6000)
         return
       }
@@ -331,6 +431,10 @@ export function taskDetailView(id: number, guard: Guard) {
         h('button', { class: 'small secondary', type: 'button', onclick: () => void refresh() }, '重试'))
     } finally {
       loading = false
+      if (refreshRequested && root.isConnected) {
+        refreshRequested = false
+        void refresh()
+      }
     }
   }
   void refresh()

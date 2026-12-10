@@ -77,6 +77,32 @@ CREATE UNIQUE INDEX IF NOT EXISTS task_handoffs_active ON task_handoffs(task_id)
 
 var ErrTaskConflict = errors.New("task state changed or invalid transition")
 
+// Older installations have recorded results but no worker timestamps.
+func migrateTaskTiming(db *sql.DB) error {
+	tx, err := db.Begin()
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	for _, table := range []string{"task_handoffs", "task_reviews"} {
+		for _, column := range []string{"queued_at", "started_at", "finished_at"} {
+			if table == "task_reviews" && column == "queued_at" {
+				continue // The submission event already records when review was queued.
+			}
+			var exists bool
+			if err := tx.QueryRow("SELECT EXISTS (SELECT 1 FROM pragma_table_info(?) WHERE name = ?)", table, column).Scan(&exists); err != nil {
+				return err
+			}
+			if !exists {
+				if _, err := tx.Exec("ALTER TABLE " + table + " ADD COLUMN " + column + " INTEGER NOT NULL DEFAULT 0"); err != nil {
+					return err
+				}
+			}
+		}
+	}
+	return tx.Commit()
+}
+
 type TaskSession struct {
 	Name     string `json:"name"`
 	Identity string `json:"identity"`
@@ -162,7 +188,7 @@ func (s *Store) GetTask(ctx context.Context, owner, id int64) (Task, error) {
 func (s *Store) TaskHistory(ctx context.Context, owner, id int64) ([]TaskEvent, error) {
 	rows, err := s.db.QueryContext(ctx, `
 		SELECT e.id, e.kind, e.revision, e.note, e.created_at, r.state, r.result, r.commands, r.error,
-			d.state, d.detail, d.turn FROM task_events e
+			r.started_at, r.finished_at, d.state, d.detail, d.turn, d.checked_at FROM task_events e
 		JOIN tasks t ON t.id = e.task_id LEFT JOIN task_reviews r ON r.submission_id = e.id
 		LEFT JOIN task_deliveries d ON d.event_id = e.id
 		WHERE t.user_id = ? AND t.id = ? ORDER BY e.id DESC`, owner, id)
@@ -175,8 +201,9 @@ func (s *Store) TaskHistory(ctx context.Context, owner, id int64) ([]TaskEvent, 
 		var event TaskEvent
 		var state, result, commands, message sql.NullString
 		var deliveryState, detail, turn sql.NullString
+		var started, finished, checked sql.NullInt64
 		if err := rows.Scan(&event.ID, &event.Kind, &event.Revision, &event.Note, &event.CreatedAt,
-			&state, &result, &commands, &message, &deliveryState, &detail, &turn); err != nil {
+			&state, &result, &commands, &message, &started, &finished, &deliveryState, &detail, &turn, &checked); err != nil {
 			return nil, err
 		}
 		if state.Valid {
@@ -184,10 +211,11 @@ func (s *Store) TaskHistory(ctx context.Context, owner, id int64) ([]TaskEvent, 
 			if err != nil {
 				return nil, err
 			}
+			review.StartedAt, review.FinishedAt = started.Int64, finished.Int64
 			event.Review = &review
 		}
 		if deliveryState.Valid {
-			event.Delivery = &TaskDelivery{State: deliveryState.String, Detail: detail.String, Turn: turn.String}
+			event.Delivery = &TaskDelivery{State: deliveryState.String, Detail: detail.String, Turn: turn.String, CheckedAt: checked.Int64}
 		}
 		events = append(events, event)
 	}

@@ -223,6 +223,142 @@ button.danger {
 .task-review summary {
   cursor: pointer;
 }
+.task-current,
+.task-current > *,
+.task-disclosure,
+.task-tools {
+  min-width: 0;
+}
+.task-current > .task-review {
+  margin: 0;
+  padding: 0.85rem 0 0;
+  border: 0;
+  border-top: 1px solid var(--line);
+  border-radius: 0;
+}
+.task-status h2 {
+  margin: 0;
+  font-size: 1.2rem;
+}
+.task-status p,
+.task-disclosure p {
+  overflow-wrap: anywhere;
+}
+.task-revision {
+  margin: 0.35rem 0;
+  color: var(--muted);
+  font-size: 0.86rem;
+  user-select: all;
+}
+.task-timings {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.35rem;
+  margin-top: 0.6rem;
+}
+.task-timing {
+  padding: 0.25rem 0.5rem;
+  border-radius: 5px;
+  background: var(--bg);
+  font-size: 0.82rem;
+}
+.task-timing-value {
+  font-variant-numeric: tabular-nums;
+}
+.task-form {
+  display: grid;
+  gap: 0.65rem;
+  padding: 0.65rem 0;
+}
+.task-disclosure > summary {
+  padding: 0.6rem 0;
+  cursor: pointer;
+}
+.task-tools > .row {
+  padding: 0;
+  border: 0;
+}
+.task-command-list {
+  display: grid;
+  gap: 0.5rem;
+  margin: 0.25rem 0 0.5rem;
+  padding: 0;
+  list-style: none;
+}
+.task-command-list > li {
+  display: flex;
+  align-items: baseline;
+  gap: 0.65rem;
+  font-size: 0.86rem;
+}
+.task-command-list span {
+  flex: none;
+}
+.task-command-ok {
+  color: var(--ok);
+}
+.task-command-list code {
+  overflow-wrap: anywhere;
+}
+.task-review h3,
+.review-report h4 {
+  margin: 0 0 0.5rem;
+  font-size: 1rem;
+}
+.review-report {
+  line-height: 1.6;
+  overflow-wrap: anywhere;
+}
+.review-report h4 {
+  margin: 0.9rem 0 0.35rem;
+}
+.review-report p,
+.review-report ol,
+.review-report ul {
+  margin: 0.35rem 0 0.75rem;
+}
+.review-report p {
+  white-space: pre-line;
+}
+.review-report li + li {
+  margin-top: 0.4rem;
+}
+.review-report ol,
+.review-report ul {
+  padding-inline-start: 1.5em;
+}
+.review-report code,
+.report-reference {
+  font-size: 0.88em;
+  background: var(--bg);
+  padding: 0.1em 0.2em;
+  border-radius: 4px;
+}
+.review-report pre {
+  overflow-x: auto;
+  background: var(--bg);
+  padding: 0.65rem;
+}
+.review-table {
+  overflow-x: auto;
+  margin: 0.4rem 0 0.75rem;
+}
+.review-table table {
+  width: 100%;
+  table-layout: fixed;
+  border-collapse: collapse;
+  font-size: 0.9rem;
+}
+.review-table th,
+.review-table td {
+  border: 1px solid var(--line);
+  text-align: start;
+  vertical-align: top;
+  padding: 0.4rem 0.5rem;
+}
+.review-table th {
+  background: var(--bg);
+}
 .top h1,
 .task-row .name {
   min-width: 0;

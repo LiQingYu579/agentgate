@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
+	"time"
 )
 
 type ReviewCommand struct {
@@ -13,10 +14,12 @@ type ReviewCommand struct {
 }
 
 type TaskReview struct {
-	State    string          `json:"state"`
-	Result   string          `json:"result,omitempty"`
-	Commands []ReviewCommand `json:"commands,omitempty"`
-	Error    string          `json:"error,omitempty"`
+	State      string          `json:"state"`
+	StartedAt  int64           `json:"started_at,omitempty"`
+	FinishedAt int64           `json:"finished_at,omitempty"`
+	Result     string          `json:"result,omitempty"`
+	Commands   []ReviewCommand `json:"commands,omitempty"`
+	Error      string          `json:"error,omitempty"`
 }
 
 func decodeReview(state, result, commands, message string) (TaskReview, error) {
@@ -35,22 +38,22 @@ type ReviewJob struct {
 // ResetInterruptedReviews preserves which submissions were interrupted. It does
 // not automatically spend another model call on an already started review.
 func (s *Store) ResetInterruptedReviews(ctx context.Context, owner int64, repo string) error {
-	_, err := s.db.ExecContext(ctx, `UPDATE task_reviews SET state = 'failed', error = '上次评审中断，仍可手动评审。'
+	_, err := s.db.ExecContext(ctx, `UPDATE task_reviews SET state = 'failed', error = '上次评审中断，仍可手动评审。', finished_at = ?
 		WHERE (state = 'running' OR (state = 'queued' AND repo <> ?)) AND submission_id IN (
-			SELECT e.id FROM task_events e JOIN tasks t ON t.id = e.task_id WHERE t.user_id = ?)`, repo, owner)
+			SELECT e.id FROM task_events e JOIN tasks t ON t.id = e.task_id WHERE t.user_id = ?)`, time.Now().Unix(), repo, owner)
 	return err
 }
 
 func (s *Store) ClaimReview(ctx context.Context, owner int64, repo string) (ReviewJob, error) {
 	var job ReviewJob
-	err := s.db.QueryRowContext(ctx, `UPDATE task_reviews SET state = 'running' WHERE submission_id = (
+	err := s.db.QueryRowContext(ctx, `UPDATE task_reviews SET state = 'running', started_at = ? WHERE submission_id = (
 		SELECT r.submission_id FROM task_reviews r JOIN task_events e ON e.id = r.submission_id
 		JOIN tasks t ON t.id = e.task_id WHERE t.user_id = ? AND r.repo = ? AND r.state = 'queued'
 		ORDER BY r.submission_id LIMIT 1
 	) RETURNING submission_id,
 		(SELECT revision FROM task_events WHERE id = submission_id),
 		(SELECT t.title FROM tasks t JOIN task_events e ON e.task_id = t.id WHERE e.id = submission_id),
-		(SELECT note FROM task_events WHERE id = submission_id)`, owner, repo).Scan(&job.SubmissionID, &job.Revision, &job.Title, &job.Note)
+		(SELECT note FROM task_events WHERE id = submission_id)`, time.Now().Unix(), owner, repo).Scan(&job.SubmissionID, &job.Revision, &job.Title, &job.Note)
 	if errors.Is(err, sql.ErrNoRows) {
 		return ReviewJob{}, ErrNotFound
 	}
@@ -62,7 +65,7 @@ func (s *Store) FinishReview(ctx context.Context, submissionID int64, review Tas
 	if err != nil {
 		return err
 	}
-	_, err = s.db.ExecContext(ctx, `UPDATE task_reviews SET state = ?, result = ?, commands = ?, error = ?
-		WHERE submission_id = ? AND state = 'running'`, review.State, review.Result, string(commands), review.Error, submissionID)
+	_, err = s.db.ExecContext(ctx, `UPDATE task_reviews SET state = ?, result = ?, commands = ?, error = ?, finished_at = ?
+		WHERE submission_id = ? AND state = 'running'`, review.State, review.Result, string(commands), review.Error, time.Now().Unix(), submissionID)
 	return err
 }

@@ -7,15 +7,20 @@ import (
 	"errors"
 	"fmt"
 	"strings"
+	"time"
 )
 
 type TaskHandoff struct {
 	ID           int64           `json:"id"`
+	After        int64           `json:"after_event"`
 	Revision     string          `json:"revision"`
 	State        string          `json:"state"`
 	Commands     []ReviewCommand `json:"commands,omitempty"`
 	Error        string          `json:"error,omitempty"`
 	SubmissionID *int64          `json:"submission_id,omitempty"`
+	QueuedAt     int64           `json:"queued_at,omitempty"`
+	StartedAt    int64           `json:"started_at,omitempty"`
+	FinishedAt   int64           `json:"finished_at,omitempty"`
 }
 
 type HandoffJob struct {
@@ -65,8 +70,8 @@ func (s *Store) QueueHandoff(ctx context.Context, owner, host, id, after int64, 
 			return 0, err
 		}
 	}
-	err = tx.QueryRowContext(ctx, `INSERT INTO task_handoffs(task_id, after_event, repo, revision, state)
-		VALUES (?, ?, ?, ?, 'queued') RETURNING id`, id, after, repo, revision).Scan(&jobID)
+	err = tx.QueryRowContext(ctx, `INSERT INTO task_handoffs(task_id, after_event, repo, revision, state, queued_at)
+		VALUES (?, ?, ?, ?, 'queued', ?) RETURNING id`, id, after, repo, revision, time.Now().Unix()).Scan(&jobID)
 	if err != nil {
 		return 0, err
 	}
@@ -81,7 +86,8 @@ func handoffRound(task Task, after int64) bool {
 }
 
 func (s *Store) TaskHandoffs(ctx context.Context, owner, id int64) ([]TaskHandoff, error) {
-	rows, err := s.db.QueryContext(ctx, `SELECT h.id, h.revision, h.state, h.commands, h.error, h.submission_id
+	rows, err := s.db.QueryContext(ctx, `SELECT h.id, h.after_event, h.revision, h.state, h.commands, h.error, h.submission_id,
+		h.queued_at, h.started_at, h.finished_at
 		FROM task_handoffs h JOIN tasks t ON t.id = h.task_id
 		WHERE h.task_id = ? AND t.user_id = ? ORDER BY h.id DESC`, id, owner)
 	if err != nil {
@@ -92,7 +98,8 @@ func (s *Store) TaskHandoffs(ctx context.Context, owner, id int64) ([]TaskHandof
 	for rows.Next() {
 		var h TaskHandoff
 		var commands string
-		if err := rows.Scan(&h.ID, &h.Revision, &h.State, &commands, &h.Error, &h.SubmissionID); err != nil {
+		if err := rows.Scan(&h.ID, &h.After, &h.Revision, &h.State, &commands, &h.Error, &h.SubmissionID,
+			&h.QueuedAt, &h.StartedAt, &h.FinishedAt); err != nil {
 			return nil, err
 		}
 		if err := json.Unmarshal([]byte(commands), &h.Commands); err != nil {
@@ -104,18 +111,18 @@ func (s *Store) TaskHandoffs(ctx context.Context, owner, id int64) ([]TaskHandof
 }
 
 func (s *Store) ResetInterruptedHandoffs(ctx context.Context, owner, host int64, repo string) error {
-	_, err := s.db.ExecContext(ctx, `UPDATE task_handoffs SET state = 'failed', error = '自测被中断或配置变化，可重新交付。'
+	_, err := s.db.ExecContext(ctx, `UPDATE task_handoffs SET state = 'failed', error = '自测被中断或配置变化，可重新交付。', finished_at = ?
 		WHERE (state = 'running' OR (state = 'queued' AND repo <> ?))
-		AND task_id IN (SELECT id FROM tasks WHERE user_id = ? AND host_id = ?)`, repo, owner, host)
+		AND task_id IN (SELECT id FROM tasks WHERE user_id = ? AND host_id = ?)`, time.Now().Unix(), repo, owner, host)
 	return err
 }
 
 func (s *Store) ClaimHandoff(ctx context.Context, owner, host int64, repo string) (HandoffJob, error) {
 	var job HandoffJob
-	err := s.db.QueryRowContext(ctx, `UPDATE task_handoffs SET state = 'running' WHERE id = (
+	err := s.db.QueryRowContext(ctx, `UPDATE task_handoffs SET state = 'running', started_at = ? WHERE id = (
 		SELECT h.id FROM task_handoffs h JOIN tasks t ON t.id = h.task_id
 		WHERE t.user_id = ? AND t.host_id = ? AND h.repo = ? AND h.state = 'queued' ORDER BY h.id LIMIT 1
-	) RETURNING id, task_id, after_event, revision`, owner, host, repo).
+	) RETURNING id, task_id, after_event, revision`, time.Now().Unix(), owner, host, repo).
 		Scan(&job.ID, &job.TaskID, &job.After, &job.Revision)
 	if errors.Is(err, sql.ErrNoRows) {
 		err = ErrNotFound
@@ -180,8 +187,8 @@ func (s *Store) FinishHandoff(ctx context.Context, owner, host int64, repo strin
 	if err != nil {
 		return err
 	}
-	_, err = tx.ExecContext(ctx, `UPDATE task_handoffs SET state = ?, commands = ?, error = ?, submission_id = ? WHERE id = ?`,
-		state, string(encoded), failure, submissionID, job.ID)
+	_, err = tx.ExecContext(ctx, `UPDATE task_handoffs SET state = ?, commands = ?, error = ?, submission_id = ?, finished_at = ? WHERE id = ?`,
+		state, string(encoded), failure, submissionID, time.Now().Unix(), job.ID)
 	if err != nil {
 		return err
 	}

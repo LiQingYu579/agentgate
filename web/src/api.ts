@@ -32,11 +32,13 @@ export interface TaskDelivery {
   state: 'pending' | 'sending' | 'sent' | 'failed' | 'unknown' | 'superseded'
   detail?: string
   turn?: string
+  checked_at?: number
 }
 
 export interface TaskDispatch extends TaskDelivery {
   id: number
   note: string
+  created_at?: number
 }
 
 export interface TaskReview {
@@ -44,6 +46,8 @@ export interface TaskReview {
   result?: string
   commands?: { command: string; exit_code: number }[]
   error?: string
+  started_at?: number
+  finished_at?: number
 }
 
 export interface TaskHandoff {
@@ -53,6 +57,10 @@ export interface TaskHandoff {
   commands?: { command: string; exit_code: number }[]
   error?: string
   submission_id?: number
+  after_event: number
+  queued_at?: number
+  started_at?: number
+  finished_at?: number
 }
 
 export interface TaskEvent {

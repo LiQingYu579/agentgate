@@ -8,9 +8,10 @@ import (
 )
 
 type TaskDelivery struct {
-	State  string `json:"state"`
-	Detail string `json:"detail,omitempty"`
-	Turn   string `json:"turn,omitempty"`
+	CheckedAt int64  `json:"checked_at,omitempty"`
+	State     string `json:"state"`
+	Detail    string `json:"detail,omitempty"`
+	Turn      string `json:"turn,omitempty"`
 }
 
 type DeliveryJob struct {
