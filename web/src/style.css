@@ -175,6 +175,26 @@ button.danger {
 .task-row:hover .name {
   text-decoration: underline;
 }
+.workbench-group {
+  min-width: 0;
+}
+.workbench-group .task-row {
+  align-items: flex-start;
+}
+.workbench-status {
+  max-width: 45%;
+  padding: 0.2rem 0.45rem;
+  border-radius: 5px;
+  background: var(--bg);
+  color: var(--muted);
+  font-size: 0.82rem;
+  text-align: end;
+  overflow-wrap: anywhere;
+}
+[data-group='action'] .workbench-status {
+  color: var(--text);
+  font-weight: 600;
+}
 .task-field,
 .task-role {
   display: grid;

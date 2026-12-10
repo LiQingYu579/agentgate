@@ -41,13 +41,22 @@ func (s *Server) handleCreateTask(w http.ResponseWriter, r *http.Request, u *sto
 		writeErr(w, http.StatusBadRequest, "任务名称需要 1 到 120 个字符")
 		return
 	}
-	if !validTaskSession(req.Lead) || !validTaskSession(req.Reviewer) || req.Lead.Name == req.Reviewer.Name {
-		writeErr(w, http.StatusBadRequest, "请选择两个不同的 tmux 会话")
+	if !validTaskSession(req.Lead) {
+		writeErr(w, http.StatusBadRequest, "请选择一个现有主做会话")
+		return
+	}
+	hasReviewer := req.Reviewer != (store.TaskSession{})
+	if hasReviewer && (!validTaskSession(req.Reviewer) || req.Lead.Name == req.Reviewer.Name) {
+		writeErr(w, http.StatusBadRequest, "请选择与主做不同的评审会话")
 		return
 	}
 	host, err := s.store.GetHost(r.Context(), u.ID, req.HostID)
 	if err != nil {
 		s.writeTaskError(w, err)
+		return
+	}
+	if !hasReviewer && !s.canHandoff(u.ID, store.Task{HostID: &host.ID}) {
+		writeErr(w, http.StatusBadRequest, "这台主机需要绑定评审会话")
 		return
 	}
 	client, err := s.connectHost(r.Context(), u, host)
@@ -62,7 +71,7 @@ func (s *Server) handleCreateTask(w http.ResponseWriter, r *http.Request, u *sto
 		writeErr(w, http.StatusBadGateway, "无法核对主机上的 tmux 会话")
 		return
 	}
-	if !hasTaskSession(sessions, req.Lead) || !hasTaskSession(sessions, req.Reviewer) {
+	if !hasTaskSession(sessions, req.Lead) || (hasReviewer && !hasTaskSession(sessions, req.Reviewer)) {
 		writeErr(w, http.StatusConflict, "tmux 会话已变化，请重新选择")
 		return
 	}

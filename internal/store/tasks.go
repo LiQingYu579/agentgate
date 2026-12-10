@@ -117,6 +117,14 @@ type Task struct {
 	Latest   *TaskEvent  `json:"latest"`
 }
 
+type WorkbenchTask struct {
+	Task
+	ReviewState   string `json:"review_state,omitempty"`
+	DeliveryState string `json:"delivery_state,omitempty"`
+	DispatchState string `json:"dispatch_state,omitempty"`
+	HandoffState  string `json:"handoff_state,omitempty"`
+}
+
 type TaskEvent struct {
 	ID        int64         `json:"id"`
 	Kind      string        `json:"kind"`
@@ -127,19 +135,21 @@ type TaskEvent struct {
 	Delivery  *TaskDelivery `json:"delivery,omitempty"`
 }
 
-const taskSelect = `
-	SELECT t.id, t.title, t.host_id, t.lead_name, t.lead_identity,
-	       t.reviewer_name, t.reviewer_identity, e.id, e.kind, e.revision, e.note, e.created_at
-	FROM tasks t
-	LEFT JOIN task_events e ON e.id = (SELECT id FROM task_events WHERE task_id = t.id ORDER BY id DESC LIMIT 1)
-	WHERE t.user_id = ?`
+const taskColumns = `t.id, t.title, t.host_id, t.lead_name, t.lead_identity,
+	       t.reviewer_name, t.reviewer_identity, e.id, e.kind, e.revision, e.note, e.created_at`
 
-func scanTask(row interface{ Scan(...any) error }) (Task, error) {
+const taskFrom = `
+	FROM tasks t
+	LEFT JOIN task_events e ON e.id = (SELECT id FROM task_events WHERE task_id = t.id ORDER BY id DESC LIMIT 1)`
+const taskSelect = `SELECT ` + taskColumns + taskFrom + ` WHERE t.user_id = ?`
+
+func scanTask(row interface{ Scan(...any) error }, extra ...any) (Task, error) {
 	var task Task
 	var id, created sql.NullInt64
 	var kind, revision, note sql.NullString
-	err := row.Scan(&task.ID, &task.Title, &task.HostID, &task.Lead.Name, &task.Lead.Identity,
-		&task.Reviewer.Name, &task.Reviewer.Identity, &id, &kind, &revision, &note, &created)
+	fields := []any{&task.ID, &task.Title, &task.HostID, &task.Lead.Name, &task.Lead.Identity,
+		&task.Reviewer.Name, &task.Reviewer.Identity, &id, &kind, &revision, &note, &created}
+	err := row.Scan(append(fields, extra...)...)
 	if errors.Is(err, sql.ErrNoRows) {
 		return Task{}, ErrNotFound
 	}
@@ -164,19 +174,30 @@ func (s *Store) CreateTask(ctx context.Context, owner, hostID int64, title strin
 	return id, err
 }
 
-func (s *Store) ListTasks(ctx context.Context, owner int64) ([]Task, error) {
-	rows, err := s.db.QueryContext(ctx, taskSelect+` ORDER BY t.id DESC`, owner)
+func (s *Store) ListTasks(ctx context.Context, owner int64) ([]WorkbenchTask, error) {
+	rows, err := s.db.QueryContext(ctx, `SELECT `+taskColumns+`,
+		COALESCE(r.state, ''), COALESCE(f.state, ''), COALESCE(d.state, ''), COALESCE(h.state, '')`+taskFrom+`
+		LEFT JOIN task_reviews r ON r.submission_id = e.id
+		LEFT JOIN task_deliveries f ON f.event_id = e.id
+		LEFT JOIN task_dispatches d ON d.id = (
+			SELECT id FROM task_dispatches WHERE task_id = t.id ORDER BY id DESC LIMIT 1)
+		LEFT JOIN task_handoffs h ON h.id = (
+			SELECT id FROM task_handoffs WHERE task_id = t.id AND after_event = COALESCE(e.id, 0)
+				AND state <> 'superseded' ORDER BY id DESC LIMIT 1)
+		WHERE t.user_id = ? ORDER BY t.id DESC`, owner)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
-	tasks := []Task{}
+	tasks := []WorkbenchTask{}
 	for rows.Next() {
-		task, err := scanTask(rows)
+		var item WorkbenchTask
+		task, err := scanTask(rows, &item.ReviewState, &item.DeliveryState, &item.DispatchState, &item.HandoffState)
 		if err != nil {
 			return nil, err
 		}
-		tasks = append(tasks, task)
+		item.Task = task
+		tasks = append(tasks, item)
 	}
 	return tasks, rows.Err()
 }

@@ -1,4 +1,4 @@
-import { api, ApiError, type Host, type Task, type TaskDetail, type TaskEvent, type TaskEventKind, type TaskHandoff, type TaskReview, type TaskRole, type TaskSession } from './api'
+import { api, ApiError, type Host, type Task, type TaskDetail, type TaskEvent, type TaskEventKind, type TaskHandoff, type TaskReview, type TaskRole, type TaskSession, type WorkbenchTask } from './api'
 import { h, mount } from './dom'
 import { formatReviewReport } from './review-report'
 
@@ -49,18 +49,98 @@ function field(text: string, input: HTMLElement) {
   return h('label', { class: 'task-field' }, text, input)
 }
 
+const workbenchGroups = [
+  { id: 'action', title: '等你处理' },
+  { id: 'working', title: '进行中' },
+  { id: 'done', title: '已完成' },
+] as const
+
+function taskListStatus(task: WorkbenchTask): { group: typeof workbenchGroups[number]['id']; label: string } {
+  const kind = task.latest?.kind
+  if (kind === 'approved') return { group: 'done', label: stage(task) }
+  if (!task.host_id) return { group: 'action', label: '主机不可用' }
+  if (kind === 'submit') {
+    const review = task.review_state
+    return {
+      group: review === 'running' || review === 'queued' ? 'working' : 'action',
+      label: review ? reviewText[review] : '等手动评审',
+    }
+  }
+  if (task.handoff_state) {
+    return { group: task.handoff_state === 'failed' ? 'action' : 'working', label: handoffText[task.handoff_state] }
+  }
+  const delivery = kind === 'changes_requested' ? task.delivery_state : task.dispatch_state
+  if (delivery === 'failed' || delivery === 'unknown') {
+    return { group: 'action', label: delivery === 'failed' ? '发送失败' : '需核对送达状态' }
+  }
+  if (delivery === 'pending' || delivery === 'sending') return { group: 'working', label: '等主做接收' }
+  if (delivery === 'sent') {
+    return { group: 'working', label: kind === 'changes_requested' ? '等主做修改' : '等主做交付' }
+  }
+  return { group: 'action', label: kind === 'changes_requested' ? '等转达评审意见' : '等派工或提交' }
+}
+
+function renderWorkbench(tasks: WorkbenchTask[]) {
+  const entries = tasks.map((task) => ({ task, ...taskListStatus(task) }))
+  return workbenchGroups.flatMap(({ id, title }) => {
+    const group = entries.filter((entry) => entry.group === id)
+    if (group.length === 0) return []
+    const rows = h('div', { class: 'list' }, ...group.map(({ task, label }) =>
+      h('a', { class: 'row task-row', href: `#/tasks/${task.id}` },
+        h('span', { class: 'task-role' }, h('span', { class: 'name' }, task.title),
+          h('span', { class: 'hint mono' }, task.lead.name)),
+        h('span', { class: 'workbench-status' }, label))))
+    if (id === 'done') {
+      return [h('section', { class: 'card workbench-group' }, disclosure(`${title}（${group.length}）`, 'workbench-done', rows))]
+    }
+    return [h('section', { class: 'workbench-group', 'data-group': id }, h('h2', {}, `${title}（${group.length}）`), rows)]
+  })
+}
+
 export function tasksView(guard: Guard, go: (hash: string) => void) {
   const err = errorLine()
   const list = h('section', { class: 'list', 'aria-label': '任务列表' }, h('p', { class: 'hint' }, '正在加载任务…'))
-  const create = h('div')
-  const root = h('div', { class: 'page' }, heading('#/hosts', '← 主机', '任务'), err, list, create)
-  void guard(api.tasks()).then((tasks) => {
-    mount(list, ...tasks.map((task) => h('a', { class: 'row task-row', href: `#/tasks/${task.id}` },
-      h('span', { class: 'name' }, task.title), h('span', { class: 'hint' }, stage(task)))))
-    if (tasks.length === 0) mount(list, h('p', { class: 'hint' }, '还没有任务。'))
-  }).catch((error) => { mount(list); showError(err, error) })
-  void guard(api.hosts()).then((hosts) => mount(create, newTaskForm(hosts, guard, go)))
-    .catch((error) => showError(err, error))
+  const createBody = h('div')
+  const create = disclosure('新建任务', 'create-task', createBody)
+  const root = h('div', { class: 'page' }, heading('#/hosts', '← 主机', '任务'), err,
+    h('section', { class: 'card' }, create), list)
+  const loadHosts = async () => {
+    mount(createBody, h('p', { class: 'hint' }, '正在读取主机…'))
+    try {
+      const hosts = await guard(api.hosts())
+      if (root.isConnected) mount(createBody, newTaskForm(hosts, guard, go))
+    } catch (error) {
+      const line = errorLine()
+      showError(line, error)
+      mount(createBody, line, h('button', { type: 'button', class: 'secondary', onclick: loadHosts }, '重试'))
+    }
+  }
+  create.addEventListener('toggle', () => {
+    if (create.open && !createBody.hasChildNodes()) void loadHosts()
+  })
+  let rendered = ''
+  const refresh = async () => {
+    try {
+      if (rendered && document.hidden) return
+      const tasks = await guard(api.tasks())
+      if (!root.isConnected) return
+      err.hidden = true
+      const key = JSON.stringify(tasks)
+      if (key === rendered) return
+      if (!rendered && tasks.length === 0) create.open = true
+      rendered = key
+      const doneOpen = list.querySelector<HTMLDetailsElement>('details[data-disclosure="workbench-done"]')?.open
+      mount(list, ...(tasks.length ? renderWorkbench(tasks) : [h('p', { class: 'hint' }, '还没有任务。')]))
+      const done = list.querySelector<HTMLDetailsElement>('details[data-disclosure="workbench-done"]')
+      if (done && doneOpen) done.open = true
+    } catch (error) {
+      if (!rendered) mount(list)
+      showError(err, error)
+    } finally {
+      if (root.isConnected) setTimeout(() => { if (root.isConnected) void refresh() }, 5000)
+    }
+  }
+  void refresh()
   return root
 }
 
@@ -78,6 +158,9 @@ function newTaskForm(hosts: Host[], guard: Guard, go: (hash: string) => void) {
   const reload = h('button', { class: 'small secondary', type: 'button' }, '刷新会话')
   let sessions: TaskSession[] = []
   let loading: AbortController | undefined
+  const selectedHost = () => hosts.find((item) => item.id === Number(host.value))
+  const reviewerLabel = h('span')
+  const reviewerField = h('label', { class: 'task-field' }, reviewerLabel, reviewer)
 
   const listSessions = async () => {
     loading?.abort()
@@ -90,25 +173,30 @@ function newTaskForm(hosts: Host[], guard: Guard, go: (hash: string) => void) {
     mount(existing)
     err.hidden = true
     help.textContent = '正在读取现有 tmux 会话…'
+    const automatic = Boolean(selectedHost()?.task_automatic)
+    reviewer.required = !automatic
+    reviewerLabel.textContent = automatic ? '评审会话（可选）' : '评审会话'
     try {
       const result = await guard(api.sessions(Number(host.value), signal))
       if (signal.aborted) return
       sessions = result.sessions.flatMap((item) => item.valid && item.identity ? [{ name: item.name, identity: item.identity }] : [])
-      for (const picker of [lead, reviewer]) {
-        mount(picker, h('option', { value: '' }, '选择会话'),
-          ...sessions.map((session) => h('option', { value: session.identity }, session.name)))
-      }
+      const options = () => sessions.map((session) => h('option', { value: session.identity }, session.name))
+      mount(lead, h('option', { value: '' }, '选择会话'), ...options())
+      mount(reviewer, h('option', { value: '' }, automatic ? '由后台 Codex 自动评审' : '选择会话'), ...options())
+      if (automatic && sessions.length === 1) lead.value = sessions[0].identity
       lead.disabled = reviewer.disabled = sessions.length === 0
-      submit.disabled = sessions.length < 2
-      if (sessions.length < 2) {
+      const minimum = automatic ? 1 : 2
+      submit.disabled = sessions.length < minimum
+      if (sessions.length < minimum) {
         help.textContent = sessions.length === 1
           ? '当前有 1 个可用会话，可以直接接回。要创建评审任务，再开一个会话。'
-          : '当前没有可绑定的会话。请先在主机页打开两个 tmux 会话。'
+          : automatic ? '请先在主机页打开一个主做会话。'
+            : '当前没有可绑定的会话。请先在主机页打开两个 tmux 会话。'
         mount(existing, ...result.sessions.filter((session) => session.valid).map((session) =>
           h('a', { class: 'task-link', href: `#/term/${host.value}/${encodeURIComponent(session.name)}?from=tasks` }, `接回 ${session.name}`)),
           h('a', { class: 'task-link', href: `#/host/${host.value}` }, '打开主机会话列表'))
       } else {
-        help.textContent = ''
+        help.textContent = automatic ? '只选主做会话即可。交付检查通过后，后台 Codex 会接手评审。' : ''
       }
     } catch (error) {
       if (signal.aborted) return
@@ -118,8 +206,8 @@ function newTaskForm(hosts: Host[], guard: Guard, go: (hash: string) => void) {
   }
   host.addEventListener('change', listSessions)
   reload.addEventListener('click', listSessions)
-  const form = h('form', { class: 'card' }, h('h2', {}, '新建任务'), field('任务名称', title), field('主机', host),
-    field('主做会话', lead), field('评审会话', reviewer), help, existing, err,
+  const form = h('form', { class: 'task-form' }, field('任务名称', title), field('主机', host),
+    field('主做会话', lead), reviewerField, help, existing, err,
     h('div', { class: 'task-actions' }, submit, reload))
   form.addEventListener('submit', async (event) => {
     event.preventDefault()
@@ -127,7 +215,10 @@ function newTaskForm(hosts: Host[], guard: Guard, go: (hash: string) => void) {
     err.hidden = true
     const main = sessions.find((session) => session.identity === lead.value)
     const review = sessions.find((session) => session.identity === reviewer.value)
-    if (!main || !review || main === review) return showError(err, '请选择两个不同的会话。')
+    if (!main) return showError(err, '请选择主做会话。')
+    if ((!review && !selectedHost()?.task_automatic) || main === review) {
+      return showError(err, '请选择与主做不同的评审会话。')
+    }
     host.disabled = lead.disabled = reviewer.disabled = reload.disabled = submit.disabled = true
     try {
       const result = await guard(api.createTask({ title: title.value.trim(), host_id: Number(host.value), lead: main, reviewer: review }))
@@ -143,6 +234,11 @@ function newTaskForm(hosts: Host[], guard: Guard, go: (hash: string) => void) {
 
 function roleCard(task: Task, role: TaskRole, text: string) {
   const session = task[role]
+  if (!session.name) {
+    return h('div', { class: 'row' }, h('div', { class: 'task-role' },
+      h('strong', {}, '独立评审'), h('span', { class: 'hint' }, '需要手动复核时，可从主机选择另一个会话。')),
+      task.host_id ? h('a', { class: 'task-link', href: `#/host/${task.host_id}` }, '打开主机会话') : null)
+  }
   const href = `#/term/${task.host_id}/${encodeURIComponent(session.name)}?task=${task.id}&role=${role}`
   return h('div', { class: 'row' },
     h('div', { class: 'task-role' }, h('strong', {}, text), h('span', { class: 'hint mono' }, session.name)),
@@ -163,7 +259,12 @@ function handoffForm(task: Task, guard: Guard, refresh: () => Promise<void>, rev
     buttons.push(h('button', { type: 'submit', value: 'deliver', class: 'secondary' }, '发回修改并通知主做'))
   }
   if (!reviewing && reviewRepo) {
-    buttons.push(h('button', { type: 'submit', value: 'auto_submit' }, '提交并自动评审'))
+    const automatic = h('button', { type: 'submit', value: 'auto_submit' }, '提交并自动评审')
+    if (task.reviewer.name) buttons.push(automatic)
+    else {
+      buttons[0].classList.add('secondary')
+      buttons.unshift(automatic)
+    }
   }
   const form = h('form', { class: 'task-form' },
     reviewing ? h('p', { class: 'hint' }, '本次操作针对 ', h('code', { class: 'mono' }, task.latest!.revision))
@@ -315,7 +416,7 @@ function taskProgress(task: TaskDetail, attempt?: TaskHandoff, submission?: Task
   const review = submission?.review
   const waiting = !submission && !attempt?.queued_at
   const stages = [
-    timing('派工排队', returned?.created_at ?? dispatch?.created_at, sentAt, waiting &&
+    timing(returned ? '意见投递' : '派工排队', returned?.created_at ?? dispatch?.created_at, sentAt, waiting &&
       (delivery?.state === 'pending' || delivery?.state === 'sending')),
     timing(returned ? '等主做修改' : '等主做交付', sentAt, attempt?.queued_at, waiting && !attempt),
     timing('自测排队', attempt?.queued_at, attempt?.started_at ?? attempt?.finished_at, attempt?.state === 'queued'),

@@ -31,7 +31,15 @@ func (s *Server) handleListHosts(w http.ResponseWriter, r *http.Request, u *stor
 		s.internalError(w, err)
 		return
 	}
-	writeJSON(w, http.StatusOK, hosts) // Secret 字段带 json:"-"，不会被发出去
+	type hostResponse struct {
+		*store.Host
+		TaskAutomatic bool `json:"task_automatic,omitempty"`
+	}
+	result := make([]hostResponse, 0, len(hosts))
+	for _, host := range hosts {
+		result = append(result, hostResponse{host, s.canHandoff(u.ID, store.Task{HostID: &host.ID})})
+	}
+	writeJSON(w, http.StatusOK, result) // Secret 字段带 json:"-"，不会被发出去
 }
 
 func (s *Server) handleCreateHost(w http.ResponseWriter, r *http.Request, u *store.User) {

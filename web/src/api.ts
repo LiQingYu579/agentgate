@@ -14,6 +14,7 @@ export interface Host {
   auth_type: 'password' | 'key'
   host_key: string
   created_at: number
+  task_automatic?: boolean
 }
 
 export interface TmuxSession {
@@ -92,6 +93,13 @@ export interface TaskDetail extends Task {
   dispatches?: TaskDispatch[]
 }
 
+export interface WorkbenchTask extends Task {
+  review_state?: TaskReview['state']
+  delivery_state?: TaskDelivery['state']
+  dispatch_state?: TaskDispatch['state']
+  handoff_state?: TaskHandoff['state']
+}
+
 export interface Waiting {
   host_id: number
   session: string
@@ -139,10 +147,10 @@ export const api = {
   logout: () => request<{}>('POST', '/api/logout'),
   hosts: () => request<Host[]>('GET', '/api/hosts'),
   attention: (signal: AbortSignal) => request<Waiting[]>('GET', '/api/attention', undefined, signal),
-  tasks: () => request<Task[]>('GET', '/api/tasks'),
+  tasks: () => request<WorkbenchTask[]>('GET', '/api/tasks'),
   task: (id: number) => request<TaskDetail>('GET', `/api/tasks/${id}`),
   dispatchTask: (id: number, note: string) => request<{ id: number }>('POST', `/api/tasks/${id}/dispatch`, { note }),
-  createTask: (data: { title: string; host_id: number; lead: TaskSession; reviewer: TaskSession }) =>
+  createTask: (data: { title: string; host_id: number; lead: TaskSession; reviewer?: TaskSession }) =>
     request<{ id: number }>('POST', '/api/tasks', data),
   taskEvent: (id: number, data: { after: number; kind: TaskEventKind; revision: string; note: string; automatic?: boolean; deliver?: boolean }) =>
     request<TaskEvent>('POST', `/api/tasks/${id}/events`, data),

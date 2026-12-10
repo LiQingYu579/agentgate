@@ -37,6 +37,19 @@ func TestTaskHandoffsAreOwnerAndRevisionBound(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	listed := func(reviewState, kind string) {
+		t.Helper()
+		response, err := e.c.Get(e.ts.URL + "/api/tasks")
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer response.Body.Close()
+		var tasks []store.WorkbenchTask
+		if err := json.NewDecoder(response.Body).Decode(&tasks); err != nil || response.StatusCode != http.StatusOK ||
+			len(tasks) != 1 || tasks[0].ReviewState != reviewState || tasks[0].Latest == nil || tasks[0].Latest.Kind != kind {
+			t.Fatalf("workbench state: %d %+v %v", response.StatusCode, tasks, err)
+		}
+	}
 	first := strings.Repeat("a", 40)
 	second := strings.Repeat("b", 40)
 	post := func(after int64, kind, revision string, expected int) int64 {
@@ -55,6 +68,7 @@ func TestTaskHandoffsAreOwnerAndRevisionBound(t *testing.T) {
 	post(0, "approved", "", http.StatusConflict)
 	post(0, "submit", "abc", http.StatusBadRequest)
 	a := post(0, "submit", first, http.StatusCreated)
+	listed("queued", "submit")
 	ctx := context.Background()
 	if _, err := e.store.ClaimReview(ctx, 2, "/configured/review"); !errors.Is(err, store.ErrNotFound) {
 		t.Fatalf("review queue crossed accounts: %v", err)
@@ -63,6 +77,7 @@ func TestTaskHandoffsAreOwnerAndRevisionBound(t *testing.T) {
 	if err != nil || job.SubmissionID != a || job.Revision != first {
 		t.Fatalf("first committed submission was not enqueued: %v %v", job, err)
 	}
+	listed("running", "submit")
 	if _, err := e.store.ClaimReview(ctx, 1, "/configured/review"); !errors.Is(err, store.ErrNotFound) {
 		t.Fatalf("running review was picked up a second time: %v", err)
 	}
@@ -82,8 +97,10 @@ func TestTaskHandoffsAreOwnerAndRevisionBound(t *testing.T) {
 	if _, err := e.store.ClaimReview(ctx, 1, "/configured/review"); !errors.Is(err, store.ErrNotFound) {
 		t.Fatalf("interrupted review was rerun unexpectedly: %v", err)
 	}
+	listed("failed", "submit")
 	post(a, "approved", "", http.StatusConflict)
 	post(c, "approved", "", http.StatusCreated)
+	listed("", "approved")
 	post(c, "approved", "", http.StatusConflict)
 
 	_, body := e.do(t, "GET", "/api/tasks/1", nil, false)
