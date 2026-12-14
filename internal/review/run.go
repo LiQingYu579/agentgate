@@ -45,6 +45,10 @@ func New(repo, codex string) (*Runner, error) {
 }
 
 func git(ctx context.Context, root string, args ...string) ([]byte, error) {
+	return gitCommand(ctx, root, args...).Output()
+}
+
+func gitCommand(ctx context.Context, root string, args ...string) *exec.Cmd {
 	cmd := exec.CommandContext(ctx, "git", append([]string{"-c", "core.hooksPath=/dev/null", "-C", root}, args...)...)
 	for _, key := range []string{"HOME", "PATH", "LANG", "LC_ALL"} {
 		if value, ok := os.LookupEnv(key); ok {
@@ -52,7 +56,7 @@ func git(ctx context.Context, root string, args ...string) ([]byte, error) {
 		}
 	}
 	cmd.Env = append(cmd.Env, "GIT_CONFIG_GLOBAL=/dev/null", "GIT_CONFIG_NOSYSTEM=1", "GIT_TERMINAL_PROMPT=0")
-	return cmd.Output()
+	return cmd
 }
 
 func (r *Runner) HasRevision(ctx context.Context, revision string) bool {

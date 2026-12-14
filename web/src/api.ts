@@ -101,6 +101,22 @@ export interface TaskWorktree {
   ready: boolean
 }
 
+export interface DiffFile {
+  path: string
+  old_path?: string
+  added: number
+  deleted: number
+  binary?: boolean
+}
+
+export interface SubmissionDiff {
+  base?: string
+  revision: string
+  files: DiffFile[]
+  patch?: string
+  truncated?: boolean
+}
+
 export interface WorkbenchTask extends Task {
   review_state?: TaskReview['state']
   delivery_state?: TaskDelivery['state']
@@ -157,6 +173,8 @@ export const api = {
   attention: (signal: AbortSignal) => request<Waiting[]>('GET', '/api/attention', undefined, signal),
   tasks: () => request<WorkbenchTask[]>('GET', '/api/tasks'),
   task: (id: number) => request<TaskDetail>('GET', `/api/tasks/${id}`),
+  submissionDiff: (task: number, submission: number, file?: number) => request<SubmissionDiff>('GET',
+    `/api/tasks/${task}/submissions/${submission}/diff${file === undefined ? '' : `?file=${file}`}`),
   dispatchTask: (id: number, note: string) => request<{ id: number }>('POST', `/api/tasks/${id}/dispatch`, { note }),
   prepareWorktree: (id: number) => request<TaskWorktree>('POST', `/api/tasks/${id}/worktree`),
   createTask: (data: { title: string; host_id: number; lead: TaskSession; reviewer?: TaskSession }) =>

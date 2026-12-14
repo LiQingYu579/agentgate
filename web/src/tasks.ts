@@ -1,6 +1,7 @@
 import { api, ApiError, type Host, type Task, type TaskDetail, type TaskEvent, type TaskEventKind, type TaskHandoff, type TaskReview, type TaskRole, type TaskSession, type WorkbenchTask } from './api'
 import { h, mount } from './dom'
 import { formatReviewReport } from './review-report'
+import { submissionDiffView } from './task-diff'
 
 type Guard = <T>(request: Promise<T>) => Promise<T>
 
@@ -326,12 +327,13 @@ function deliveryStatus(delivery: NonNullable<TaskEvent['delivery']>) {
   return delivery.detail ? `${label} · ${delivery.detail}` : label
 }
 
-function historyRow(event: TaskEvent, current: boolean) {
+function historyRow(event: TaskEvent, current: boolean, diffFor: (id: number) => HTMLElement) {
   const date = new Date(event.created_at * 1000)
   const content = disclosure(`${eventText[event.kind]} · ${event.revision.slice(0, 7)} · ${date.toLocaleString()}`, `event-${event.id}`,
     h('div', { class: 'hint mono' }, event.revision),
     event.note ? h('p', { class: 'task-note' }, event.note) : null,
-    event.delivery ? h('p', { class: 'hint', role: 'status', 'data-delivery': event.id }, deliveryStatus(event.delivery)) : null)
+    event.delivery ? h('p', { class: 'hint', role: 'status', 'data-delivery': event.id }, deliveryStatus(event.delivery)) : null,
+    event.kind === 'submit' && !current ? diffFor(event.id) : null)
   if (event.review && !current) {
     const review = event.review
     const openReport = () => {
@@ -471,6 +473,14 @@ export function taskDetailView(id: number, guard: Guard) {
   let rendered = ''
   let manualForm: HTMLFormElement | null = null
   let lastRound: number | undefined
+  const diffPanels = new Map<number, HTMLElement>()
+  const diffFor = (submission: number) => {
+    const stored = diffPanels.get(submission)
+    if (stored) return stored
+    const panel = submissionDiffView(id, submission, guard)
+    diffPanels.set(submission, panel)
+    return panel
+  }
   const stale = h('p', { class: 'error', role: 'status', hidden: true }, '暂未获取最新状态，正在重试。')
   const refresh = async () => {
     if (loading) {
@@ -520,6 +530,7 @@ export function taskDetailView(id: number, guard: Guard) {
           worktreeDetails(task),
           dispatchSection(task, guard, refresh),
           commandResults(attempt?.commands, '交付检查及退出码', `check-${attempt?.id}`),
+          submission ? diffFor(submission.id) : null,
           latest?.kind === 'submit' ? manualForm : null,
           submission?.review ? reviewResult(submission.review, submission.id) : null),
         h('section', { class: 'card task-tools' },
@@ -533,7 +544,7 @@ export function taskDetailView(id: number, guard: Guard) {
         sections.push(h('section', { class: 'card' },
           disclosure(`交接记录（${task.history.length} 条）`, 'history',
             h('ol', { class: 'task-history' },
-              ...task.history.map((event) => historyRow(event, event.id === submission?.id))))))
+              ...task.history.map((event) => historyRow(event, event.id === submission?.id, diffFor))))))
       }
       const earlierChecks = task.handoffs?.filter((job) => job.id !== attempt?.id && job.state !== 'passed') ?? []
       if (earlierChecks.length) {

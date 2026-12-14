@@ -379,6 +379,55 @@ button.danger {
 .review-table th {
   background: var(--bg);
 }
+.diff-content {
+  display: grid;
+  min-width: 0;
+  gap: 0.55rem;
+}
+.diff-content select,
+.diff-preview {
+  min-width: 0;
+}
+.diff-lines {
+  max-height: min(58vh, 36rem);
+  overflow: auto;
+  border: 1px solid var(--line);
+  border-radius: 7px;
+  font-size: 0.82rem;
+  line-height: 1.6;
+}
+.diff-line {
+  display: grid;
+  grid-template-columns: 3.6em 3.6em max-content;
+  width: max-content;
+  min-width: 100%;
+}
+.diff-line code,
+.diff-meta {
+  white-space: pre;
+  padding-inline: 0.55em;
+}
+.diff-number {
+  color: var(--muted);
+  border-inline-end: 1px solid var(--line);
+  padding-inline-end: 0.35em;
+  text-align: end;
+  user-select: none;
+}
+.diff-added {
+  background: color-mix(in srgb, #3a9a66 18%, var(--card));
+}
+.diff-deleted {
+  background: color-mix(in srgb, #be5262 17%, var(--card));
+}
+.diff-meta {
+  width: max-content;
+  min-width: 100%;
+  color: var(--muted);
+}
+.diff-hunk {
+  background: var(--bg);
+}
 .top h1,
 .task-row .name {
   min-width: 0;

@@ -6,6 +6,7 @@ import (
 	"errors"
 	"net/http"
 	"net/http/cookiejar"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -68,6 +69,10 @@ func TestTaskHandoffsAreOwnerAndRevisionBound(t *testing.T) {
 	post(0, "approved", "", http.StatusConflict)
 	post(0, "submit", "abc", http.StatusBadRequest)
 	a := post(0, "submit", first, http.StatusCreated)
+	missingDiff, _ := e.do(t, "GET", "/api/tasks/1/submissions/"+strconv.FormatInt(a+100, 10)+"/diff", nil, false)
+	if missingDiff != http.StatusNotFound {
+		t.Fatalf("unknown submission diff: %d", missingDiff)
+	}
 	listed("queued", "submit")
 	ctx := context.Background()
 	if _, err := e.store.ClaimReview(ctx, 2, "/configured/review"); !errors.Is(err, store.ErrNotFound) {
@@ -137,6 +142,10 @@ func TestTaskHandoffsAreOwnerAndRevisionBound(t *testing.T) {
 	code, _ = e.do(t, "GET", "/api/tasks/1", nil, false)
 	if code != http.StatusNotFound {
 		t.Fatalf("other owner read: %d", code)
+	}
+	code, _ = e.do(t, "GET", "/api/tasks/1/submissions/"+strconv.FormatInt(a, 10)+"/diff", nil, false)
+	if code != http.StatusNotFound {
+		t.Fatalf("other owner diff: %d", code)
 	}
 	post(c, "approved", "", http.StatusNotFound)
 	resp, err := e.c.Get(e.ts.URL + "/api/tasks")
