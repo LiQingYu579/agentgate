@@ -3,40 +3,120 @@ import { h, mount } from './dom'
 
 type Guard = <T>(request: Promise<T>) => Promise<T>
 
+interface LineReference {
+  path: string
+  line: number
+  revision: string
+  side: 'base' | 'submission'
+}
+
+const maxPreviewLines = 2500
+
 function fileLabel(file: DiffFile) {
   const name = file.old_path ? `${file.old_path} → ${file.path}` : file.path
   return `${name}  ${file.binary ? '二进制' : `+${file.added} −${file.deleted}`}`
 }
 
-function patchRows(patch: string) {
-  const rows = []
+function patchRows(diff: SubmissionDiff, selectLine: (line: LineReference) => void) {
+  const root = h('div', { class: 'diff-lines mono', tabIndex: 0, 'aria-label': 'Git 改动明细' })
+  const lines = diff.patch!.replace(/\n$/, '').split('\n')
+  const file = diff.files[0]
+  const canReference = file && lines.filter((line) => line.startsWith('diff --git ')).length === 1
   let oldLine: number | undefined
   let newLine: number | undefined
-  for (const line of patch.replace(/\n$/, '').split('\n')) {
+  for (const line of lines.slice(0, maxPreviewLines)) {
     const range = /^@@ -(\d+)(?:,\d+)? \+(\d+)(?:,\d+)? @@/.exec(line)
     if (range) {
       oldLine = Number(range[1])
       newLine = Number(range[2])
-      rows.push(h('div', { class: 'diff-meta diff-hunk' }, line))
+      root.append(h('div', { class: 'diff-meta diff-hunk' }, line))
     } else if (oldLine !== undefined && newLine !== undefined && /^[+\- ]/.test(line)) {
       const kind = line[0]
-      rows.push(h('div', { class: `diff-line ${kind === '+' ? 'diff-added' : kind === '-' ? 'diff-deleted' : ''}` },
-        h('span', { class: 'diff-number' }, kind === '+' ? '' : String(oldLine++)),
-        h('span', { class: 'diff-number' }, kind === '-' ? '' : String(newLine++)),
+      const before = kind === '+' ? undefined : oldLine++
+      const after = kind === '-' ? undefined : newLine++
+      root.append(h('div', { class: `diff-line ${kind === '+' ? 'diff-added' : kind === '-' ? 'diff-deleted' : ''}` },
+        lineNumber(before, 'base', file?.old_path ?? file?.path, diff.base),
+        lineNumber(after, 'submission', file?.path, diff.revision),
         h('code', {}, line)))
     } else if (line) {
       if (line.startsWith('diff --git ')) oldLine = newLine = undefined
-      rows.push(h('div', { class: 'diff-meta' }, line))
+      root.append(h('div', { class: 'diff-meta' }, line))
     }
   }
-  return h('div', { class: 'diff-lines mono', tabIndex: 0, 'aria-label': 'Git 改动明细' }, ...rows)
+  return h('div', {},
+    root, lines.length > maxPreviewLines ? h('p', { class: 'hint' }, `已显示前 ${maxPreviewLines} 行。`) : null)
+
+  function lineNumber(line: number | undefined, side: LineReference['side'], path?: string, revision?: string) {
+    if (line === undefined || line < 1 || !path || !revision || !canReference) {
+      return h('span', { class: 'diff-number' }, line === undefined ? '' : String(line))
+    }
+    const label = side === 'base' ? '起点' : '交付版'
+    return h('span', { class: 'diff-number' },
+      h('span', { class: 'diff-static-number' }, String(line)),
+      h('button', { type: 'button', class: 'diff-line-button', title: `给${label}第 ${line} 行写意见`,
+        'aria-label': `给${label}第 ${line} 行写意见`, onclick: () => selectLine({path, line, revision, side}) },
+      String(line)))
+  }
 }
 
-export function submissionDiffView(taskID: number, submissionID: number, guard: Guard) {
-  const region = h('div', { class: 'diff-content', 'aria-live': 'polite' })
+function referenceLabel(reference: LineReference) {
+  const path = /[\u0000-\u001f\u007f]/.test(reference.path) ? JSON.stringify(reference.path) : reference.path
+  const label = reference.side === 'base' ? '对比起点' : '交付版'
+  return `${path}:${reference.line}（${label} ${reference.revision.slice(0, 12)}）`
+}
+
+export function submissionDiffView(taskID: number, submissionID: number, guard: Guard,
+  appendNote: (comment: string) => string | undefined) {
+  const region = h('div', { class: 'diff-content' })
+  const title = h('strong')
+  const input = h('textarea', { rows: 3, maxLength: 3000, 'aria-label': '逐行评审意见' })
+  const error = h('p', { class: 'error', hidden: true, role: 'alert' })
+  const status = h('p', { class: 'hint diff-comment-status', hidden: true, role: 'status' })
+  const editor = h('div', { class: 'diff-comment-editor', hidden: true },
+    title, input, error, h('div', { class: 'task-actions' },
+      h('button', { type: 'button', onclick: addLineNote }, '加入评审意见'),
+      h('button', { type: 'button', class: 'secondary', onclick: clearLineNote }, '取消')))
   const section = h('details', { class: 'task-disclosure task-diff', 'data-disclosure': `diff-${submissionID}` },
-    h('summary', {}, '查看代码改动'), region)
+    h('summary', {}, '查看代码改动'), editor, status, region)
   let requested = false
+  let selected: LineReference | undefined
+  let editable = false
+
+  function clearLineNote() {
+    selected = undefined
+    input.value = ''
+    error.hidden = true
+    editor.hidden = true
+  }
+
+  function selectLine(reference: LineReference) {
+    if (!editable) return
+    if (selected && input.value.trim() && referenceLabel(selected) !== referenceLabel(reference)) {
+      error.textContent = '请先加入或取消当前这条意见。'
+      error.hidden = false
+    } else {
+      selected = reference
+      title.textContent = referenceLabel(reference)
+      error.hidden = true
+      editor.hidden = false
+    }
+    editor.scrollIntoView({ block: 'nearest' })
+    input.focus({ preventScroll: true })
+  }
+
+  function addLineNote() {
+    if (!editable || !selected) return
+    const text = input.value.trim()
+    const problem = text ? appendNote(`${referenceLabel(selected)}\n${text}`) : '请填写这条评审意见。'
+    if (problem) {
+      error.textContent = problem
+      error.hidden = false
+      return
+    }
+    clearLineNote()
+    status.textContent = '已加入本轮评审意见。确认后可一起发回。'
+    status.hidden = false
+  }
 
   function showError(target: HTMLElement, error: unknown, retry: () => void) {
     mount(target, h('p', { class: 'error' }, error instanceof Error ? error.message : '暂时无法读取改动'),
@@ -67,7 +147,7 @@ export function submissionDiffView(taskID: number, submissionID: number, guard: 
         const result = existing ?? await guard(api.submissionDiff(taskID, submissionID, index))
         results.set(index, result)
         if (version !== requestVersion) return
-        mount(preview, result.patch ? patchRows(result.patch) : h('p', { class: 'hint' }, '没有可显示的文本行。'),
+        mount(preview, result.patch ? patchRows(result, selectLine) : h('p', { class: 'hint' }, '没有可显示的文本行。'),
           ...(result.truncated ? [h('p', { class: 'hint' }, '改动较长，已显示开头部分。')] : []))
       } catch (error) {
         if (version === requestVersion) showError(preview, error, loadFile)
@@ -75,7 +155,8 @@ export function submissionDiffView(taskID: number, submissionID: number, guard: 
     }
     pick.addEventListener('change', () => void loadFile())
     mount(region, comparison, h('label', { class: 'task-field' },
-      `${diff.files.length} 个文件${diff.truncated ? '（列表已截断）' : ''}`, pick), preview)
+      `${diff.files.length} 个文件${diff.truncated ? '（列表已截断）' : ''}`, pick),
+      h('p', { class: 'hint diff-comment-help' }, '点行号写一条评审意见。'), preview)
     void loadFile()
   }
 
@@ -91,5 +172,16 @@ export function submissionDiffView(taskID: number, submissionID: number, guard: 
   section.addEventListener('toggle', () => {
     if (section.open && !requested) void loadFiles()
   })
-  return section
+  return {
+    element: section,
+    hasPendingNote: () => Boolean(selected && input.value.trim()),
+    setEditable(value: boolean) {
+      editable = value
+      section.toggleAttribute('data-commentable', value)
+      if (!value) {
+        clearLineNote()
+        status.hidden = true
+      }
+    },
+  }
 }

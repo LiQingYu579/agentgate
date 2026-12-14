@@ -414,6 +414,44 @@ button.danger {
   text-align: end;
   user-select: none;
 }
+.task-diff:not([data-commentable]) .diff-line-button,
+.task-diff:not([data-commentable]) .diff-comment-help,
+.task-diff[data-commentable] .diff-static-number {
+  display: none;
+}
+.diff-line-button {
+  width: 100%;
+  min-height: 34px;
+  padding: 0 0.3em;
+  border-radius: 0;
+  background: transparent;
+  color: inherit;
+  text-align: end;
+  text-decoration: underline;
+  text-underline-offset: 0.16em;
+}
+.diff-line-button:focus-visible,
+.diff-line-button:hover {
+  background: var(--bg);
+  color: var(--text);
+}
+.diff-comment-editor {
+  display: grid;
+  gap: 0.55rem;
+  padding: 0.65rem;
+  margin-bottom: 0.55rem;
+  border: 1px solid var(--line);
+  border-radius: 7px;
+}
+.diff-comment-editor strong {
+  overflow-wrap: anywhere;
+}
+.diff-comment-editor textarea {
+  width: 100%;
+}
+.diff-comment-status {
+  margin-bottom: 0.45rem;
+}
 .diff-added {
   background: color-mix(in srgb, #3a9a66 18%, var(--card));
 }

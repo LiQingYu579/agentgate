@@ -246,20 +246,20 @@ function roleCard(task: Task, role: TaskRole, text: string) {
     task.host_id ? h('a', { href, class: 'task-link' }, `打开${text}终端`) : h('span', { class: 'hint' }, '主机已删除'))
 }
 
-function handoffForm(task: Task, guard: Guard, refresh: () => Promise<void>, reviewRepo?: string, canRelay?: boolean) {
+function handoffForm(task: TaskDetail, guard: Guard, refresh: () => Promise<void>, hasPendingLineNote: () => boolean) {
   if (task.latest?.kind === 'approved' || reviewPending(task.latest?.review)) return null
   const reviewing = task.latest?.kind === 'submit'
   const rev = h('input', { required: !reviewing, maxLength: 64, spellcheck: false, autocomplete: 'off', class: 'mono',
     pattern: '[a-fA-F0-9]{40}|[a-fA-F0-9]{64}', placeholder: '在仓库里运行 git rev-parse HEAD' })
-  const note = h('textarea', { rows: 4, maxLength: 3000 })
+  const note = h('textarea', { name: 'review_note', rows: 4, maxLength: 3000 })
   const err = errorLine()
   const actions: TaskEventKind[] = reviewing ? ['changes_requested', 'approved'] : ['submit']
   const buttons = actions.map((kind) => h('button', { type: 'submit', value: kind,
     class: reviewing && kind === 'changes_requested' ? 'secondary' : undefined }, eventText[kind]))
-  if (reviewing && canRelay) {
+  if (reviewing && task.can_relay) {
     buttons.push(h('button', { type: 'submit', value: 'deliver', class: 'secondary' }, '发回修改并通知主做'))
   }
-  if (!reviewing && reviewRepo) {
+  if (!reviewing && task.review_repo) {
     const automatic = h('button', { type: 'submit', value: 'auto_submit' }, '提交并自动评审')
     if (task.reviewer.name) buttons.push(automatic)
     else {
@@ -271,7 +271,7 @@ function handoffForm(task: Task, guard: Guard, refresh: () => Promise<void>, rev
     reviewing ? h('p', { class: 'hint' }, '本次操作针对 ', h('code', { class: 'mono' }, task.latest!.revision))
       : field('完整 Git 提交号', rev),
     field(reviewing ? '评审意见（通过时可留空）' : '改动与验证说明', note), err,
-    !reviewing && reviewRepo ? h('p', { class: 'hint' }, `自动评审仓库 ${reviewRepo} · Codex 将检查指定提交`) : null,
+    !reviewing && task.review_repo ? h('p', { class: 'hint' }, `自动评审仓库 ${task.review_repo} · Codex 将检查指定提交`) : null,
     h('div', { class: 'task-actions' }, ...buttons))
   form.addEventListener('submit', async (event) => {
     event.preventDefault()
@@ -280,6 +280,7 @@ function handoffForm(task: Task, guard: Guard, refresh: () => Promise<void>, rev
     const value = (event.submitter as HTMLButtonElement | null)?.value
     const kind = (value === 'auto_submit' ? 'submit' : value === 'deliver' ? 'changes_requested' : value) as TaskEventKind
     if (!actions.includes(kind)) return
+    if (reviewing && hasPendingLineNote()) return showError(err, '请先回到代码改动，加入或取消正在编辑的逐行意见。')
     if (kind !== 'approved' && !note.value.trim()) return showError(err, '请填写交付或评审说明。')
     buttons.forEach((button) => { button.disabled = true })
     try {
@@ -473,13 +474,26 @@ export function taskDetailView(id: number, guard: Guard) {
   let rendered = ''
   let manualForm: HTMLFormElement | null = null
   let lastRound: number | undefined
-  const diffPanels = new Map<number, HTMLElement>()
+  let editableSubmission: number | undefined
+  const diffPanels = new Map<number, ReturnType<typeof submissionDiffView>>()
   const diffFor = (submission: number) => {
-    const stored = diffPanels.get(submission)
-    if (stored) return stored
-    const panel = submissionDiffView(id, submission, guard)
-    diffPanels.set(submission, panel)
-    return panel
+    let panel = diffPanels.get(submission)
+    if (!panel) {
+      panel = submissionDiffView(id, submission, guard, (comment) => {
+        const note = manualForm?.querySelector<HTMLTextAreaElement>('textarea[name="review_note"]')
+        if (submission !== editableSubmission || !note?.isConnected || manualForm?.querySelector('button:disabled')) {
+          return '当前评审不可编辑，请刷新后核对这次交付。'
+        }
+        const existing = note.value.trimEnd()
+        const combined = existing ? `${existing}\n\n${comment}` : comment
+        if (combined.length > note.maxLength) return '评审意见超过 3000 字，请缩短后再加入。'
+        note.value = combined
+        return undefined
+      })
+      diffPanels.set(submission, panel)
+    }
+    panel.setEditable(submission === editableSubmission)
+    return panel.element
   }
   const stale = h('p', { class: 'error', role: 'status', hidden: true }, '暂未获取最新状态，正在重试。')
   const refresh = async () => {
@@ -517,9 +531,10 @@ export function taskDetailView(id: number, guard: Guard) {
       const header = heading('#/tasks', '← 任务', task.title)
       const round = latest?.id ?? 0
       if (round !== lastRound || (manualForm === null && !reviewPending(latest?.review))) {
-        manualForm = handoffForm(task, guard, refresh, task.review_repo, task.can_relay)
+        manualForm = handoffForm(task, guard, refresh, () => diffPanels.get(round)?.hasPendingNote() ?? false)
         lastRound = round
       }
+      editableSubmission = latest?.kind === 'submit' && !reviewPending(latest.review) && manualForm ? latest.id : undefined
       const reload = h('button', { class: 'small secondary', type: 'button', onclick: () => void refresh() }, '刷新')
       header.append(h('span', { class: 'spacer' }), reload)
       const focused = document.activeElement
