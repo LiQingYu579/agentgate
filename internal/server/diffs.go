@@ -42,7 +42,21 @@ func (s *Server) handleSubmissionDiff(w http.ResponseWriter, r *http.Request, u 
 	}
 	ctx, cancel := context.WithTimeout(r.Context(), 8*time.Second)
 	defer cancel()
-	diff, err := runner.Changes(ctx, change.Base, change.Revision, fileIndex)
+	base := change.Base
+	switch r.URL.Query().Get("compare") {
+	case "", "base":
+	case "previous":
+		if change.Previous == "" {
+			writeErr(w, http.StatusConflict, "没有上一轮交付可供比较")
+			return
+		}
+		base = change.Previous
+	default:
+		writeErr(w, http.StatusBadRequest, "无效的比较范围")
+		return
+	}
+	diff, err := runner.Changes(ctx, base, change.Revision, fileIndex)
+	diff.Previous = change.Previous
 	switch {
 	case errors.Is(err, review.ErrDiffFile):
 		writeErr(w, http.StatusNotFound, err.Error())

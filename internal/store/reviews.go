@@ -29,6 +29,7 @@ func decodeReview(state, result, commands, message string) (TaskReview, error) {
 }
 
 type ReviewJob struct {
+	TaskID       int64
 	SubmissionID int64
 	Revision     string
 	Title        string
@@ -51,12 +52,12 @@ func (s *Store) ClaimReview(ctx context.Context, owner int64, repo string) (Revi
 		SELECT r.submission_id FROM task_reviews r JOIN task_events e ON e.id = r.submission_id
 		JOIN tasks t ON t.id = e.task_id WHERE t.user_id = ? AND r.repo = ? AND r.state = 'queued'
 		ORDER BY r.submission_id LIMIT 1
-	) RETURNING submission_id,
+	) RETURNING submission_id, (SELECT task_id FROM task_events WHERE id = submission_id),
 		(SELECT revision FROM task_events WHERE id = submission_id),
 		(SELECT t.title FROM tasks t JOIN task_events e ON e.task_id = t.id WHERE e.id = submission_id),
 		(SELECT note FROM task_events WHERE id = submission_id),
 		COALESCE((SELECT w.base FROM task_workspaces w JOIN task_events e ON e.task_id = w.task_id
-			WHERE e.id = submission_id), '')`, time.Now().Unix(), owner, repo).Scan(&job.SubmissionID, &job.Revision, &job.Title, &job.Note, &job.Base)
+			WHERE e.id = submission_id), '')`, time.Now().Unix(), owner, repo).Scan(&job.SubmissionID, &job.TaskID, &job.Revision, &job.Title, &job.Note, &job.Base)
 	if errors.Is(err, sql.ErrNoRows) {
 		return ReviewJob{}, ErrNotFound
 	}

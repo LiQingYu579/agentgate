@@ -78,7 +78,7 @@ CREATE TABLE IF NOT EXISTS task_handoffs (
 CREATE INDEX IF NOT EXISTS task_handoffs_task ON task_handoffs(task_id, id);
 CREATE UNIQUE INDEX IF NOT EXISTS task_handoffs_active ON task_handoffs(task_id)
 	WHERE state IN ('queued', 'running');
-`
+` + reviewItemsSchema
 
 var ErrTaskConflict = errors.New("task state changed or invalid transition")
 
@@ -137,13 +137,15 @@ type WorkbenchTask struct {
 }
 
 type TaskEvent struct {
-	ID        int64         `json:"id"`
-	Kind      string        `json:"kind"`
-	Revision  string        `json:"revision"`
-	Note      string        `json:"note"`
-	CreatedAt int64         `json:"created_at"`
-	Review    *TaskReview   `json:"review,omitempty"`
-	Delivery  *TaskDelivery `json:"delivery,omitempty"`
+	ID        int64            `json:"id"`
+	Kind      string           `json:"kind"`
+	Revision  string           `json:"revision"`
+	Note      string           `json:"note"`
+	CreatedAt int64            `json:"created_at"`
+	Review    *TaskReview      `json:"review,omitempty"`
+	Delivery  *TaskDelivery    `json:"delivery,omitempty"`
+	Comments  []ReviewComment  `json:"-"`
+	Responses []ReviewResponse `json:"-"`
 }
 
 const taskColumns = `t.id, t.title, t.host_id, t.lead_name, t.lead_identity,
@@ -305,10 +307,18 @@ func appendTaskEvent(ctx context.Context, tx *sql.Tx, owner, id, after int64, ev
 	if thread != "" && event.Kind != "changes_requested" {
 		return TaskEvent{}, ErrTaskConflict
 	}
+	if (len(event.Comments) > 0 && event.Kind != "changes_requested") || (len(event.Responses) > 0 && event.Kind != "submit") {
+		return TaskEvent{}, ErrTaskConflict
+	}
 	switch event.Kind {
 	case "submit":
 		if (previous.Kind != "" && previous.Kind != "changes_requested") || event.Revision == previous.Revision {
 			return TaskEvent{}, ErrTaskConflict
+		}
+		if len(event.Responses) > 0 {
+			if err := verifyReviewResponses(ctx, tx, id, event.Responses); err != nil {
+				return TaskEvent{}, err
+			}
 		}
 		if previous.ID == 0 {
 			if err := endPendingDispatch(ctx, tx, id); err != nil {
@@ -335,6 +345,15 @@ func appendTaskEvent(ctx context.Context, tx *sql.Tx, owner, id, after int64, ev
 			return TaskEvent{}, ErrTaskConflict
 		}
 		event.Revision = previous.Revision
+		if event.Kind == "approved" {
+			ids, err := openReviewItems(ctx, tx, id)
+			if err != nil {
+				return TaskEvent{}, err
+			}
+			if len(ids) > 0 {
+				return TaskEvent{}, ErrReviewItemsOpen
+			}
+		}
 	default:
 		return TaskEvent{}, ErrTaskConflict
 	}
@@ -342,6 +361,9 @@ func appendTaskEvent(ctx context.Context, tx *sql.Tx, owner, id, after int64, ev
 	err = tx.QueryRowContext(ctx, `INSERT INTO task_events(task_id, kind, revision, note, created_at)
 		VALUES (?, ?, ?, ?, ?) RETURNING id`, id, event.Kind, event.Revision, event.Note, event.CreatedAt).Scan(&event.ID)
 	if err != nil {
+		return TaskEvent{}, err
+	}
+	if err := saveReviewDetails(ctx, tx, event); err != nil {
 		return TaskEvent{}, err
 	}
 	if reviewRepo != "" {

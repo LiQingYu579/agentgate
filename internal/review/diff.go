@@ -31,6 +31,19 @@ type SubmissionDiff struct {
 	Files     []DiffFile `json:"files"`
 	Patch     string     `json:"patch,omitempty"`
 	Truncated bool       `json:"truncated,omitempty"`
+	Previous  string     `json:"previous,omitempty"`
+}
+
+func (r *Runner) ParentRevision(ctx context.Context, revision string) (string, error) {
+	if !validRevision.MatchString(revision) {
+		return "", ErrDiffUnavailable
+	}
+	data, err := git(ctx, r.Repo, "rev-list", "--parents", "-n", "1", revision)
+	fields := strings.Fields(string(data))
+	if len(fields) > 1 {
+		return fields[1], err
+	}
+	return "", err
 }
 
 // Changes uses immutable, server-selected Git objects. A nil fileIndex lists
@@ -40,13 +53,10 @@ func (r *Runner) Changes(ctx context.Context, base, revision string, fileIndex *
 		return SubmissionDiff{}, ErrDiffUnavailable
 	}
 	if base == "" {
-		parents, err := git(ctx, r.Repo, "rev-list", "--parents", "-n", "1", revision)
+		var err error
+		base, err = r.ParentRevision(ctx, revision)
 		if err != nil {
 			return SubmissionDiff{}, err
-		}
-		fields := strings.Fields(string(parents))
-		if len(fields) > 1 {
-			base = fields[1]
 		}
 	}
 	args := []string{"--literal-pathspecs", "-c", "core.quotePath=false", "diff-tree",

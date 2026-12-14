@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"sort"
 	"strings"
 	"time"
 )
@@ -28,7 +29,16 @@ type HandoffJob struct {
 	Revision          string
 }
 
-func (s *Store) QueueHandoff(ctx context.Context, owner, host, id, after int64, repo, revision string) (int64, error) {
+func (s *Store) QueueHandoff(ctx context.Context, owner, host, id, after int64, repo, revision string, responses ...ReviewResponse) (int64, error) {
+	sort.Slice(responses, func(i, j int) bool { return responses[i].ItemID < responses[j].ItemID })
+	var encoded []byte
+	if len(responses) > 0 {
+		var err error
+		encoded, err = json.Marshal(responses)
+		if err != nil {
+			return 0, err
+		}
+	}
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
 		return 0, err
@@ -42,10 +52,15 @@ func (s *Store) QueueHandoff(ctx context.Context, owner, host, id, after int64, 
 		return 0, ErrTaskConflict
 	}
 	var jobID int64
-	err = tx.QueryRowContext(ctx, `SELECT id FROM task_handoffs
-		WHERE task_id = ? AND after_event = ? AND revision = ? AND repo = ?
-		  AND state IN ('queued', 'running', 'passed')`, id, after, revision, repo).Scan(&jobID)
+	var saved string
+	err = tx.QueryRowContext(ctx, `SELECT h.id, COALESCE(p.responses, '')
+		FROM task_handoffs h LEFT JOIN task_handoff_responses p ON p.handoff_id = h.id
+		WHERE h.task_id = ? AND h.after_event = ? AND h.revision = ? AND h.repo = ?
+		  AND h.state IN ('queued', 'running', 'passed')`, id, after, revision, repo).Scan(&jobID, &saved)
 	if err == nil {
+		if saved != string(encoded) {
+			return 0, ErrTaskConflict
+		}
 		return jobID, nil
 	}
 	if !errors.Is(err, sql.ErrNoRows) {
@@ -53,6 +68,9 @@ func (s *Store) QueueHandoff(ctx context.Context, owner, host, id, after int64, 
 	}
 	if !handoffRound(task, after) {
 		return 0, ErrTaskConflict
+	}
+	if err := verifyReviewResponses(ctx, tx, id, responses); err != nil {
+		return 0, err
 	}
 	var conflict bool
 	err = tx.QueryRowContext(ctx, `SELECT
@@ -74,6 +92,12 @@ func (s *Store) QueueHandoff(ctx context.Context, owner, host, id, after int64, 
 		VALUES (?, ?, ?, ?, 'queued', ?) RETURNING id`, id, after, repo, revision, time.Now().Unix()).Scan(&jobID)
 	if err != nil {
 		return 0, err
+	}
+	if len(encoded) > 0 {
+		if _, err := tx.ExecContext(ctx, "INSERT INTO task_handoff_responses(handoff_id,responses) VALUES (?,?)",
+			jobID, string(encoded)); err != nil {
+			return 0, err
+		}
 	}
 	return jobID, tx.Commit()
 }
@@ -166,13 +190,24 @@ func (s *Store) FinishHandoff(ctx context.Context, owner, host int64, repo strin
 		if err != nil || task.HostID == nil || *task.HostID != host || !handoffRound(task, job.After) {
 			state = "superseded"
 		} else {
+			var stored string
+			err := tx.QueryRowContext(ctx, "SELECT responses FROM task_handoff_responses WHERE handoff_id = ?", job.ID).Scan(&stored)
+			if err != nil && !errors.Is(err, sql.ErrNoRows) {
+				return err
+			}
+			var responses []ReviewResponse
+			if stored != "" {
+				if err := json.Unmarshal([]byte(stored), &responses); err != nil {
+					return err
+				}
+			}
 			var note strings.Builder
 			note.WriteString("主做自动交付。AgentGate 对该提交实际运行的自测命令与退出码：\n")
 			for _, cmd := range commands {
 				fmt.Fprintf(&note, "%d · %s\n", cmd.ExitCode, cmd.Command)
 			}
 			event, err := appendTaskEvent(ctx, tx, owner, job.TaskID, job.After,
-				TaskEvent{Kind: "submit", Revision: job.Revision, Note: strings.TrimSpace(note.String())}, repo, "")
+				TaskEvent{Kind: "submit", Revision: job.Revision, Note: strings.TrimSpace(note.String()), Responses: responses}, repo, "")
 			switch {
 			case errors.Is(err, ErrTaskConflict):
 				state, failure = "failed", "交接状态正在变化，请核对任务页后重新交付。"

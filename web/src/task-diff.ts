@@ -1,14 +1,9 @@
-import { api, type DiffFile, type SubmissionDiff } from './api'
+import { api, type DiffComparison, type DiffFile, type ReviewComment, type SubmissionDiff } from './api'
 import { h, mount } from './dom'
 
 type Guard = <T>(request: Promise<T>) => Promise<T>
 
-interface LineReference {
-  path: string
-  line: number
-  revision: string
-  side: 'base' | 'submission'
-}
+type LineReference = Omit<ReviewComment, 'body'>
 
 const maxPreviewLines = 2500
 
@@ -59,17 +54,17 @@ function patchRows(diff: SubmissionDiff, selectLine: (line: LineReference) => vo
   }
 }
 
-function referenceLabel(reference: LineReference) {
+export function referenceLabel(reference: LineReference) {
   const path = /[\u0000-\u001f\u007f]/.test(reference.path) ? JSON.stringify(reference.path) : reference.path
   const label = reference.side === 'base' ? '对比起点' : '交付版'
   return `${path}:${reference.line}（${label} ${reference.revision.slice(0, 12)}）`
 }
 
 export function submissionDiffView(taskID: number, submissionID: number, guard: Guard,
-  appendNote: (comment: string) => string | undefined) {
+  appendNote: (comment: ReviewComment) => string | undefined) {
   const region = h('div', { class: 'diff-content' })
   const title = h('strong')
-  const input = h('textarea', { rows: 3, maxLength: 3000, 'aria-label': '逐行评审意见' })
+  const input = h('textarea', { rows: 3, maxLength: 500, 'aria-label': '逐行评审意见' })
   const error = h('p', { class: 'error', hidden: true, role: 'alert' })
   const status = h('p', { class: 'hint diff-comment-status', hidden: true, role: 'status' })
   const editor = h('div', { class: 'diff-comment-editor', hidden: true },
@@ -107,7 +102,7 @@ export function submissionDiffView(taskID: number, submissionID: number, guard: 
   function addLineNote() {
     if (!editable || !selected) return
     const text = input.value.trim()
-    const problem = text ? appendNote(`${referenceLabel(selected)}\n${text}`) : '请填写这条评审意见。'
+    const problem = text ? appendNote({ ...selected, body: text }) : '请填写这条评审意见。'
     if (problem) {
       error.textContent = problem
       error.hidden = false
@@ -123,11 +118,17 @@ export function submissionDiffView(taskID: number, submissionID: number, guard: 
       h('button', { type: 'button', class: 'small secondary', onclick: retry }, '重试'))
   }
 
-  function showFiles(diff: SubmissionDiff) {
+  function showFiles(diff: SubmissionDiff, compare: DiffComparison) {
     const comparison = h('p', { class: 'hint mono' },
       `${diff.base?.slice(0, 12) ?? '空目录'} → ${diff.revision.slice(0, 12)}`)
+    const scope = h('select', { 'aria-label': '比较范围' },
+      h('option', { value: 'base' }, '查看全部改动'),
+      h('option', { value: 'previous' }, '与上一轮交付比较'))
+    scope.value = compare
+    scope.addEventListener('change', () => void loadFiles(scope.value as DiffComparison))
+    const scopeField = diff.previous ? h('label', { class: 'task-field' }, '比较范围', scope) : null
     if (!diff.files.length) {
-      mount(region, comparison, h('p', { class: 'hint' }, '这两个版本的文件内容相同。'))
+      mount(region, ...(scopeField ? [scopeField] : []), comparison, h('p', { class: 'hint' }, '这两个版本的文件内容相同。'))
       return
     }
     const pick = h('select', {}, ...diff.files.map((file, index) => h('option', { value: String(index) }, fileLabel(file))))
@@ -144,7 +145,7 @@ export function submissionDiffView(taskID: number, submissionID: number, guard: 
       const existing = results.get(index)
       mount(preview, h('p', { class: 'hint' }, '正在读取改动…'))
       try {
-        const result = existing ?? await guard(api.submissionDiff(taskID, submissionID, index))
+        const result = existing ?? await guard(api.submissionDiff(taskID, submissionID, compare, index))
         results.set(index, result)
         if (version !== requestVersion) return
         mount(preview, result.patch ? patchRows(result, selectLine) : h('p', { class: 'hint' }, '没有可显示的文本行。'),
@@ -154,19 +155,19 @@ export function submissionDiffView(taskID: number, submissionID: number, guard: 
       }
     }
     pick.addEventListener('change', () => void loadFile())
-    mount(region, comparison, h('label', { class: 'task-field' },
+    mount(region, ...(scopeField ? [scopeField] : []), comparison, h('label', { class: 'task-field' },
       `${diff.files.length} 个文件${diff.truncated ? '（列表已截断）' : ''}`, pick),
       h('p', { class: 'hint diff-comment-help' }, '点行号写一条评审意见。'), preview)
     void loadFile()
   }
 
-  async function loadFiles() {
+  async function loadFiles(compare: DiffComparison = 'base') {
     requested = true
     mount(region, h('p', { class: 'hint' }, '正在读取改动文件…'))
     try {
-      showFiles(await guard(api.submissionDiff(taskID, submissionID)))
+      showFiles(await guard(api.submissionDiff(taskID, submissionID, compare)), compare)
     } catch (error) {
-      showError(region, error, loadFiles)
+      showError(region, error, () => void loadFiles(compare))
     }
   }
   section.addEventListener('toggle', () => {

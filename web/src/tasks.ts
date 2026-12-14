@@ -1,7 +1,7 @@
-import { api, ApiError, type Host, type Task, type TaskDetail, type TaskEvent, type TaskEventKind, type TaskHandoff, type TaskReview, type TaskRole, type TaskSession, type WorkbenchTask } from './api'
+import { api, ApiError, type Host, type ReviewComment, type ReviewItem, type Task, type TaskDetail, type TaskEvent, type TaskEventKind, type TaskHandoff, type TaskReview, type TaskRole, type TaskSession, type WorkbenchTask } from './api'
 import { h, mount } from './dom'
 import { formatReviewReport } from './review-report'
-import { submissionDiffView } from './task-diff'
+import { referenceLabel, submissionDiffView } from './task-diff'
 
 type Guard = <T>(request: Promise<T>) => Promise<T>
 
@@ -253,6 +253,20 @@ function handoffForm(task: TaskDetail, guard: Guard, refresh: () => Promise<void
     pattern: '[a-fA-F0-9]{40}|[a-fA-F0-9]{64}', placeholder: '在仓库里运行 git rev-parse HEAD' })
   const note = h('textarea', { name: 'review_note', rows: 4, maxLength: 3000 })
   const err = errorLine()
+  const comments: ReviewComment[] = []
+  const drafts = h('ul', { class: 'task-history review-drafts', hidden: true, 'aria-label': '随本轮发回的逐行意见' })
+  let submitting = false
+  const renderDrafts = () => {
+    drafts.hidden = comments.length === 0
+    mount(drafts, ...comments.map((comment, index) => h('li', {},
+      h('strong', {}, referenceLabel(comment)),
+      h('p', { class: 'task-note' }, comment.body),
+      h('button', { type: 'button', class: 'small secondary', onclick: () => {
+        if (submitting) return
+        comments.splice(index, 1)
+        renderDrafts()
+      } }, '移除'))))
+  }
   const actions: TaskEventKind[] = reviewing ? ['changes_requested', 'approved'] : ['submit']
   const buttons = actions.map((kind) => h('button', { type: 'submit', value: kind,
     class: reviewing && kind === 'changes_requested' ? 'secondary' : undefined }, eventText[kind]))
@@ -270,25 +284,28 @@ function handoffForm(task: TaskDetail, guard: Guard, refresh: () => Promise<void
   const form = h('form', { class: 'task-form' },
     reviewing ? h('p', { class: 'hint' }, '本次操作针对 ', h('code', { class: 'mono' }, task.latest!.revision))
       : field('完整 Git 提交号', rev),
-    field(reviewing ? '评审意见（通过时可留空）' : '改动与验证说明', note), err,
+    reviewing ? drafts : null, field(reviewing ? '补充评审意见' : '改动与验证说明', note), err,
     !reviewing && task.review_repo ? h('p', { class: 'hint' }, `自动评审仓库 ${task.review_repo} · Codex 将检查指定提交`) : null,
     h('div', { class: 'task-actions' }, ...buttons))
   form.addEventListener('submit', async (event) => {
     event.preventDefault()
-    if (buttons.some((button) => button.disabled)) return
+    if (submitting) return
     err.hidden = true
     const value = (event.submitter as HTMLButtonElement | null)?.value
     const kind = (value === 'auto_submit' ? 'submit' : value === 'deliver' ? 'changes_requested' : value) as TaskEventKind
     if (!actions.includes(kind)) return
     if (reviewing && hasPendingLineNote()) return showError(err, '请先回到代码改动，加入或取消正在编辑的逐行意见。')
-    if (kind !== 'approved' && !note.value.trim()) return showError(err, '请填写交付或评审说明。')
+    if (kind === 'approved' && comments.length) return showError(err, '请先发回或移除已加入的逐行意见。')
+    if (kind !== 'approved' && !note.value.trim() && !comments.length) return showError(err, '请填写交付说明或评审意见。')
+    submitting = true
     buttons.forEach((button) => { button.disabled = true })
     try {
       await guard(api.taskEvent(task.id, { after: task.latest?.id ?? 0,
         kind, revision: reviewing ? '' : rev.value.trim(), note: note.value.trim(), automatic: value === 'auto_submit',
-        deliver: value === 'deliver' }))
+        deliver: value === 'deliver', comments: comments.length ? comments : undefined }))
       await refresh()
     } catch (error) {
+      submitting = false
       buttons.forEach((button) => { button.disabled = false })
       if (value === 'deliver' && error instanceof ApiError && error.status === 409) {
         showError(err, '无法通知主做。请核对当前提交号，再点「发回修改」保存意见，随后手动转达。')
@@ -297,7 +314,49 @@ function handoffForm(task: TaskDetail, guard: Guard, refresh: () => Promise<void
       }
     }
   })
-  return form
+  return {
+    element: form,
+    addComment(comment: ReviewComment) {
+      if (!reviewing || !form.isConnected || submitting) return '当前评审不可编辑，请刷新后核对。'
+      if (comments.length >= 12) return '每轮最多提交 12 条逐行意见。'
+      comments.push(comment)
+      renderDrafts()
+      return undefined
+    },
+  }
+}
+
+function reviewItemText(item: ReviewItem) {
+  return h('div', { class: 'task-note' },
+    h('strong', {}, `#${item.id} ${referenceLabel(item)}`), h('p', { class: 'task-note' }, item.body))
+}
+
+const replyLabels = { addressed: '主做称已处理', open: '主做尚未处理', disagrees: '主做不同意' }
+
+function reviewItemsPanel(task: TaskDetail, submission: TaskEvent | undefined, editable: boolean, guard: Guard, refresh: () => Promise<void>) {
+  const items = (task.review_items ?? []).filter((item) => !item.resolved_by || item.resolved_by === submission?.id)
+  if (!items.length) return null
+  return h('section', { class: 'task-review review-items' }, h('h3', {}, '逐条复审'),
+    h('ul', { class: 'task-history' }, ...items.map((item) => {
+      const error = errorLine()
+      const decision = editable && submission && h('button', { type: 'button', class: 'small secondary', onclick: async () => {
+        if (!decision) return
+        decision.disabled = true
+        error.hidden = true
+        try {
+          await guard(api.decideReviewItem(task.id, item.id, submission.id, !item.resolved_by))
+          await refresh()
+        } catch (err) {
+          showError(error, err)
+        } finally {
+          decision.disabled = false
+        }
+      } }, item.resolved_by ? '撤回确认' : '确认已解决')
+      return h('li', {}, reviewItemText(item),
+        h('p', { class: 'hint task-note' }, item.reply_status ? replyLabels[item.reply_status] : '等待主做回应',
+          item.reply_note ? ` · ${item.reply_note}` : null),
+        h('p', { class: 'hint' }, item.resolved_by ? '你已确认解决' : submission ? '待你确认' : '等待再次交付'), decision, error)
+    })))
 }
 
 function commandResults(commands: TaskReview['commands'], label: string, key: string) {
@@ -328,11 +387,12 @@ function deliveryStatus(delivery: NonNullable<TaskEvent['delivery']>) {
   return delivery.detail ? `${label} · ${delivery.detail}` : label
 }
 
-function historyRow(event: TaskEvent, current: boolean, diffFor: (id: number) => HTMLElement) {
+function historyRow(event: TaskEvent, current: boolean, diffFor: (id: number) => HTMLElement, items: ReviewItem[]) {
   const date = new Date(event.created_at * 1000)
   const content = disclosure(`${eventText[event.kind]} · ${event.revision.slice(0, 7)} · ${date.toLocaleString()}`, `event-${event.id}`,
     h('div', { class: 'hint mono' }, event.revision),
     event.note ? h('p', { class: 'task-note' }, event.note) : null,
+    ...items.filter((item) => item.feedback_id === event.id).map(reviewItemText),
     event.delivery ? h('p', { class: 'hint', role: 'status', 'data-delivery': event.id }, deliveryStatus(event.delivery)) : null,
     event.kind === 'submit' && !current ? diffFor(event.id) : null)
   if (event.review && !current) {
@@ -472,7 +532,7 @@ export function taskDetailView(id: number, guard: Guard) {
   let loading = false
   let refreshRequested = false
   let rendered = ''
-  let manualForm: HTMLFormElement | null = null
+  let manualForm: ReturnType<typeof handoffForm> = null
   let lastRound: number | undefined
   let editableSubmission: number | undefined
   const diffPanels = new Map<number, ReturnType<typeof submissionDiffView>>()
@@ -480,15 +540,10 @@ export function taskDetailView(id: number, guard: Guard) {
     let panel = diffPanels.get(submission)
     if (!panel) {
       panel = submissionDiffView(id, submission, guard, (comment) => {
-        const note = manualForm?.querySelector<HTMLTextAreaElement>('textarea[name="review_note"]')
-        if (submission !== editableSubmission || !note?.isConnected || manualForm?.querySelector('button:disabled')) {
+        if (submission !== editableSubmission || !manualForm) {
           return '当前评审不可编辑，请刷新后核对这次交付。'
         }
-        const existing = note.value.trimEnd()
-        const combined = existing ? `${existing}\n\n${comment}` : comment
-        if (combined.length > note.maxLength) return '评审意见超过 3000 字，请缩短后再加入。'
-        note.value = combined
-        return undefined
+        return manualForm.addComment(comment)
       })
       diffPanels.set(submission, panel)
     }
@@ -546,7 +601,8 @@ export function taskDetailView(id: number, guard: Guard) {
           dispatchSection(task, guard, refresh),
           commandResults(attempt?.commands, '交付检查及退出码', `check-${attempt?.id}`),
           submission ? diffFor(submission.id) : null,
-          latest?.kind === 'submit' ? manualForm : null,
+          reviewItemsPanel(task, submission, editableSubmission !== undefined, guard, refresh),
+          latest?.kind === 'submit' ? manualForm?.element : null,
           submission?.review ? reviewResult(submission.review, submission.id) : null),
         h('section', { class: 'card task-tools' },
           roleCard(task, 'lead', '主做'),
@@ -554,12 +610,12 @@ export function taskDetailView(id: number, guard: Guard) {
             roleCard(task, 'reviewer', '评审'),
             prepareWorktree(task, guard, refresh),
             handoffCommand(task.handoff_command),
-            latest?.kind !== 'submit' && (!task.worktree || task.worktree.ready) ? manualForm : null))]
+            latest?.kind !== 'submit' && (!task.worktree || task.worktree.ready) ? manualForm?.element ?? null : null))]
       if (task.history.length) {
         sections.push(h('section', { class: 'card' },
           disclosure(`交接记录（${task.history.length} 条）`, 'history',
             h('ol', { class: 'task-history' },
-              ...task.history.map((event) => historyRow(event, event.id === submission?.id, diffFor))))))
+              ...task.history.map((event) => historyRow(event, event.id === submission?.id, diffFor, task.review_items ?? []))))))
       }
       const earlierChecks = task.handoffs?.filter((job) => job.id !== attempt?.id && job.state !== 'passed') ?? []
       if (earlierChecks.length) {

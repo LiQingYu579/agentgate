@@ -10,7 +10,9 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/LiQingYu579/agentgate/internal/sshx"
 	"github.com/LiQingYu579/agentgate/internal/store"
@@ -53,13 +55,13 @@ func (s *Server) handleHandoff(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var req struct {
-		Task     int64  `json:"task"`
-		After    int64  `json:"after"`
-		Repo     string `json:"repo"`
-		Revision string `json:"revision"`
-		Proof    string `json:"proof"`
+		Task      int64                  `json:"task"`
+		After     int64                  `json:"after"`
+		Repo      string                 `json:"repo"`
+		Revision  string                 `json:"revision"`
+		Proof     string                 `json:"proof"`
+		Responses []store.ReviewResponse `json:"responses"`
 	}
-	r.Body = http.MaxBytesReader(w, r.Body, 4096)
 	if !readJSON(w, r, &req) {
 		return
 	}
@@ -100,7 +102,15 @@ func (s *Server) handleHandoff(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusConflict, err.Error())
 		return
 	}
-	id, err := s.store.QueueHandoff(ctx, s.cfg.ReviewOwner, s.cfg.RelayHost, task.ID, req.After, s.cfg.Reviewer.Repo, req.Revision)
+	for i := range req.Responses {
+		response := &req.Responses[i]
+		response.Note = strings.TrimSpace(response.Note)
+		if response.ItemID < 1 || utf8.RuneCountInString(response.Note) > 600 {
+			writeErr(w, http.StatusBadRequest, "逐条回应用有效意见编号，说明最多 600 字")
+			return
+		}
+	}
+	id, err := s.store.QueueHandoff(ctx, s.cfg.ReviewOwner, s.cfg.RelayHost, task.ID, req.After, s.cfg.Reviewer.Repo, req.Revision, req.Responses...)
 	if err != nil {
 		s.writeTaskError(w, err)
 		return

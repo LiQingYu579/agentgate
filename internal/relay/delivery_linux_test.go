@@ -1,0 +1,95 @@
+//go:build linux
+
+package relay
+
+import (
+	"context"
+	"net"
+	"net/http"
+	"os"
+	"path/filepath"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"github.com/coder/websocket"
+	"github.com/coder/websocket/wsjson"
+)
+
+func TestDeliverDistinguishesAcceptedRejectedAndMissingReceipt(t *testing.T) {
+	for _, scenario := range []struct{ response, want string }{
+		{"accepted", "sent"}, {"rejected", "failed"}, {"disconnect", "unknown"},
+	} {
+		t.Run(scenario.response, func(t *testing.T) {
+			dir, err := os.MkdirTemp("", "ag-rpc-")
+			if err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() { os.RemoveAll(dir) })
+			path := filepath.Join(dir, "app.sock")
+			listener, err := net.Listen("unix", path)
+			if err != nil {
+				t.Fatal(err)
+			}
+			const thread = "test-thread"
+			var starts atomic.Int32
+			server := &http.Server{Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				conn, err := websocket.Accept(w, r, nil)
+				if err != nil {
+					return
+				}
+				defer conn.CloseNow()
+				ctx, cancel := context.WithTimeout(r.Context(), 3*time.Second)
+				defer cancel()
+				for {
+					var msg struct {
+						ID     *int   `json:"id"`
+						Method string `json:"method"`
+					}
+					if wsjson.Read(ctx, conn, &msg) != nil {
+						return
+					}
+					if msg.ID == nil {
+						continue
+					}
+					reply := map[string]any{"id": *msg.ID}
+					switch msg.Method {
+					case "initialize":
+						reply["result"] = map[string]any{}
+					case "thread/loaded/list":
+						reply["result"] = map[string]any{"data": []string{thread}}
+					case "thread/read":
+						reply["result"] = map[string]any{"thread": map[string]any{"id": thread, "status": map[string]string{"type": "idle"}}}
+					case "turn/start":
+						starts.Add(1)
+						if scenario.response == "disconnect" {
+							return
+						}
+						if scenario.response == "rejected" {
+							reply["error"] = map[string]any{"code": -32602, "message": "rejected"}
+						} else {
+							reply["result"] = map[string]any{"turn": map[string]string{"id": "current-turn"}}
+						}
+					default:
+						return
+					}
+					if wsjson.Write(ctx, conn, reply) != nil {
+						return
+					}
+				}
+			})}
+			go server.Serve(listener)
+			t.Cleanup(func() { server.Close() })
+			ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+			defer cancel()
+			claims := 0
+			got, _, turn := (Local{}).Deliver(ctx, Target{Thread: thread, socket: path}, "review", "/repo", func() bool {
+				claims++
+				return true
+			})
+			if got != scenario.want || (got == "sent") != (turn == "current-turn") || claims != 1 || starts.Load() != 1 {
+				t.Fatalf("state=%s turn=%q claims=%d starts=%d", got, turn, claims, starts.Load())
+			}
+		})
+	}
+}

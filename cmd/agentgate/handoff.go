@@ -10,6 +10,7 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"os"
 	"os/exec"
 	"path/filepath"
 	"strings"
@@ -22,6 +23,7 @@ func handoff(args []string) error {
 	task := flags.Int64("task", 0, "任务 ID")
 	after := flags.Int64("after", -1, "本轮起点事件 ID")
 	proof := flags.String("proof", "", "任务交付凭证")
+	responsesFile := flags.String("responses", "", "逐条评审回应的 JSON 文件")
 	if err := flags.Parse(args); err != nil {
 		return err
 	}
@@ -43,7 +45,20 @@ func handoff(args []string) error {
 		return errors.New("请先保存 Git 提交，再运行交付命令")
 	}
 	revision := strings.TrimSpace(string(sha))
-	payload, err := json.Marshal(map[string]any{"task": *task, "after": *after, "repo": repo, "revision": revision, "proof": *proof})
+	request := map[string]any{"task": *task, "after": *after, "repo": repo, "revision": revision, "proof": *proof}
+	if *responsesFile != "" {
+		file, err := os.Open(*responsesFile)
+		if err != nil {
+			return fmt.Errorf("无法打开评审回应文件: %w", err)
+		}
+		data, err := io.ReadAll(io.LimitReader(file, (48<<10)+1))
+		file.Close()
+		if err != nil || len(data) > 48<<10 || !json.Valid(data) {
+			return errors.New("逐条回应需使用不超过 48 KiB 的有效 JSON")
+		}
+		request["responses"] = json.RawMessage(data)
+	}
+	payload, err := json.Marshal(request)
 	if err != nil {
 		return err
 	}

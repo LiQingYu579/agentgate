@@ -92,7 +92,26 @@ export interface TaskDetail extends Task {
   can_dispatch?: boolean
   dispatches?: TaskDispatch[]
   worktree?: TaskWorktree
+  review_items?: ReviewItem[]
 }
+
+export interface ReviewComment {
+  path: string
+  line: number
+  revision: string
+  side: 'base' | 'submission'
+  body: string
+}
+
+export interface ReviewItem extends ReviewComment {
+  id: number
+  feedback_id: number
+  resolved_by?: number
+  reply_status?: 'addressed' | 'open' | 'disagrees'
+  reply_note?: string
+}
+
+export type DiffComparison = 'base' | 'previous'
 
 export interface TaskWorktree {
   directory: string
@@ -115,6 +134,7 @@ export interface SubmissionDiff {
   files: DiffFile[]
   patch?: string
   truncated?: boolean
+  previous?: string
 }
 
 export interface WorkbenchTask extends Task {
@@ -173,13 +193,15 @@ export const api = {
   attention: (signal: AbortSignal) => request<Waiting[]>('GET', '/api/attention', undefined, signal),
   tasks: () => request<WorkbenchTask[]>('GET', '/api/tasks'),
   task: (id: number) => request<TaskDetail>('GET', `/api/tasks/${id}`),
-  submissionDiff: (task: number, submission: number, file?: number) => request<SubmissionDiff>('GET',
-    `/api/tasks/${task}/submissions/${submission}/diff${file === undefined ? '' : `?file=${file}`}`),
+  submissionDiff: (task: number, submission: number, compare: DiffComparison, file?: number) => request<SubmissionDiff>('GET',
+    `/api/tasks/${task}/submissions/${submission}/diff?compare=${compare}${file === undefined ? '' : `&file=${file}`}`),
+  decideReviewItem: (task: number, item: number, submission: number, resolved: boolean) =>
+    request<{resolved: boolean}>('POST', `/api/tasks/${task}/review-items/${item}`, { submission_id: submission, resolved }),
   dispatchTask: (id: number, note: string) => request<{ id: number }>('POST', `/api/tasks/${id}/dispatch`, { note }),
   prepareWorktree: (id: number) => request<TaskWorktree>('POST', `/api/tasks/${id}/worktree`),
   createTask: (data: { title: string; host_id: number; lead: TaskSession; reviewer?: TaskSession }) =>
     request<{ id: number }>('POST', '/api/tasks', data),
-  taskEvent: (id: number, data: { after: number; kind: TaskEventKind; revision: string; note: string; automatic?: boolean; deliver?: boolean }) =>
+  taskEvent: (id: number, data: { after: number; kind: TaskEventKind; revision: string; note: string; automatic?: boolean; deliver?: boolean; comments?: ReviewComment[] }) =>
     request<TaskEvent>('POST', `/api/tasks/${id}/events`, data),
   pushConfig: (signal: AbortSignal) => request<{ enabled: boolean; public_key?: string }>('GET', '/api/push/config', undefined, signal),
   pushStatus: (endpoint: string, signal: AbortSignal) => request<{ active: boolean }>('POST', '/api/push/device', { endpoint }, signal),

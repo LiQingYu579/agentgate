@@ -125,6 +125,18 @@ func (s *Server) handleGetTask(w http.ResponseWriter, r *http.Request, u *store.
 	if len(history) != 0 {
 		task.Latest = &history[0]
 	}
+	var submission int64
+	for _, event := range history {
+		if event.Kind == "submit" {
+			submission = event.ID
+			break
+		}
+	}
+	items, err := s.store.ReviewItems(r.Context(), u.ID, id, submission)
+	if err != nil {
+		s.internalError(w, err)
+		return
+	}
 	handoffs, err := s.store.TaskHandoffs(r.Context(), u.ID, id)
 	if err != nil {
 		s.internalError(w, err)
@@ -152,15 +164,16 @@ func (s *Server) handleGetTask(w http.ResponseWriter, r *http.Request, u *store.
 	}
 	writeJSON(w, http.StatusOK, struct {
 		store.Task
-		History        []store.TaskEvent    `json:"history"`
-		ReviewRepo     string               `json:"review_repo,omitempty"`
-		CanRelay       bool                 `json:"can_relay,omitempty"`
-		HandoffCommand string               `json:"handoff_command,omitempty"`
-		Handoffs       []store.TaskHandoff  `json:"handoffs,omitempty"`
-		CanDispatch    bool                 `json:"can_dispatch,omitempty"`
-		Dispatches     []store.TaskDispatch `json:"dispatches,omitempty"`
-		Worktree       *taskWorktree        `json:"worktree,omitempty"`
-	}{task, history, reviewRepo, s.canRelay(u.ID, task), command, handoffs, canDispatch && task.Latest == nil, dispatches, workspace})
+		History        []store.TaskEvent      `json:"history"`
+		ReviewRepo     string                 `json:"review_repo,omitempty"`
+		CanRelay       bool                   `json:"can_relay,omitempty"`
+		HandoffCommand string                 `json:"handoff_command,omitempty"`
+		Handoffs       []store.TaskHandoff    `json:"handoffs,omitempty"`
+		CanDispatch    bool                   `json:"can_dispatch,omitempty"`
+		Dispatches     []store.TaskDispatch   `json:"dispatches,omitempty"`
+		Worktree       *taskWorktree          `json:"worktree,omitempty"`
+		ReviewItems    []store.TaskReviewItem `json:"review_items,omitempty"`
+	}{task, history, reviewRepo, s.canRelay(u.ID, task), command, handoffs, canDispatch && task.Latest == nil, dispatches, workspace, items})
 }
 
 func (s *Server) handleTaskDispatch(w http.ResponseWriter, r *http.Request, u *store.User) {
@@ -222,21 +235,39 @@ func (s *Server) handleTaskEvent(w http.ResponseWriter, r *http.Request, u *stor
 		return
 	}
 	var req struct {
-		After     int64  `json:"after"`
-		Kind      string `json:"kind"`
-		Revision  string `json:"revision"`
-		Note      string `json:"note"`
-		Automatic bool   `json:"automatic"`
-		Deliver   bool   `json:"deliver"`
+		After     int64                 `json:"after"`
+		Kind      string                `json:"kind"`
+		Revision  string                `json:"revision"`
+		Note      string                `json:"note"`
+		Automatic bool                  `json:"automatic"`
+		Deliver   bool                  `json:"deliver"`
+		Comments  []store.ReviewComment `json:"comments"`
 	}
 	if !readJSON(w, r, &req) {
 		return
 	}
 	req.Note = strings.TrimSpace(req.Note)
 	req.Revision = strings.ToLower(strings.TrimSpace(req.Revision))
-	if utf8.RuneCountInString(req.Note) > 3000 || (req.Note == "" && req.Kind != "approved") {
+	if utf8.RuneCountInString(req.Note) > 3000 || (req.Note == "" && req.Kind != "approved" && len(req.Comments) == 0) {
 		writeErr(w, http.StatusBadRequest, "请填写交付或评审说明，最多 3000 个字符")
 		return
+	}
+	if len(req.Comments) > 0 {
+		if req.Kind != "changes_requested" {
+			writeErr(w, http.StatusBadRequest, "逐行意见随发回修改提交")
+			return
+		}
+		ctx, cancel := context.WithTimeout(r.Context(), 5*time.Second)
+		err := s.validateReviewComments(ctx, u.ID, id, req.After, req.Comments)
+		cancel()
+		if err != nil {
+			if errors.Is(err, store.ErrNotFound) {
+				s.writeTaskError(w, err)
+			} else {
+				writeErr(w, http.StatusBadRequest, err.Error())
+			}
+			return
+		}
 	}
 	if req.Kind == "submit" && !gitRevision.MatchString(req.Revision) {
 		writeErr(w, http.StatusBadRequest, "请填写完整 Git 提交号，可用 git rev-parse HEAD 获取")
@@ -291,7 +322,7 @@ func (s *Server) handleTaskEvent(w http.ResponseWriter, r *http.Request, u *stor
 		thread = target.Thread
 	}
 	event, err := s.store.AppendTaskEvent(r.Context(), u.ID, id, req.After,
-		store.TaskEvent{Kind: req.Kind, Revision: req.Revision, Note: req.Note}, reviewRepo, thread)
+		store.TaskEvent{Kind: req.Kind, Revision: req.Revision, Note: req.Note, Comments: req.Comments}, reviewRepo, thread)
 	if err != nil {
 		s.writeTaskError(w, err)
 		return
@@ -303,6 +334,8 @@ func (s *Server) writeTaskError(w http.ResponseWriter, err error) {
 	switch {
 	case errors.Is(err, store.ErrNotFound):
 		writeErr(w, http.StatusNotFound, "任务或主机不存在")
+	case errors.Is(err, store.ErrReviewItemsOpen), errors.Is(err, store.ErrReviewResponses):
+		writeErr(w, http.StatusConflict, err.Error())
 	case errors.Is(err, store.ErrTaskConflict):
 		writeErr(w, http.StatusConflict, "任务状态已变化，或这次交付的提交号与上一版相同，请刷新后核对")
 	default:
