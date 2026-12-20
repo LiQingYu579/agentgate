@@ -1,6 +1,6 @@
 # PROGRESS(活文档)
 
-最后更新:2026-12-10
+最后更新:2026-12-18
 
 ## 阶段
 - 阶段 1(完成,2026-11-30):登录、主机管理、SSH→tmux 终端桥接、前端、5 组测试。VM 上 `make test`、`make run` 通过,浏览器验证:关标签页、重启网关后 tmux 程序仍在。
@@ -32,11 +32,19 @@
 - [ ] 评估 Claude Code CLI 装到 VM 上(等学校网关信息)。
 - [ ] 完整阅读 Corral 源码并写对照文档(此前仅看过 README/CHANGELOG,结论属推断)。
 
+## 接下来(2026-12-18 接手后定的顺序)
+- 第 0 步 清理和门面:删除根目录下过期的 `agentgate/` 拷贝;加 MIT LICENSE;重写 README 顶部;给已有 tag 补 Release;填写仓库简介和 topics;给 main 加分支保护。
+- v0.11 每个任务记录自己的仓库路径和目标分支,建任务时在页面上选;worktree 从目标分支当前提交切出。只做"选",不做合并。
+- v0.12 合并预演与合并:预演用只读 `git merge-tree` 报告能否合并和冲突文件;真正合并要求任务已验收、目标分支工作区干净、合并前重新检查、不允许 force,记录合并提交号并重跑检查,重复提交只生效一次。
+- v0.13 Agent 适配层:把"派任务、送回意见、等空闲"抽成接口;Codex 是第一个实现,Claude Code 是第二个(接入方式先验证 CLI 实际能力再定)。
+
 ## 已知事项
-- 我(Claude 桌面端)的 Linux 沙箱在本机无法启动,不能自己编译/测试/推送。流程:我在 outputs 写文件 → 用户复制到 `~/code/agentgate`(不要复制我生成的 go.mod)→ 推送 → 我用公开 GitHub API 查 CI(`api.github.com/repos/LiQingYu579/agentgate/actions/runs`)。
+- 我(Claude 桌面端)的 Linux 沙箱在本机经常启动不了,不能自己编译/测试/推送;接手后改为直接读写 `C:\Users\Admin\code\agentgate`,git 提交、推送、`make check` 由用户在 PowerShell 执行,CI 结果我从 GitHub 公开页面核对。
+- 2026-12-18 查过 Actions:一共 8 次运行,只在 12-01 和 12-14。12-07 至 12-10 的提交(v0.1.0–v0.7.0)没有 CI 记录,原因未确认(推断:推送所用凭据不会触发 workflow,或当时 Actions 被关闭)。
 - 学校 LLM 网关:`ANTHROPIC_BASE_URL=https://llm.inner.bza.edu.cn/hub`,Token 在用户环境变量;auto 模式的服务端分类器不通过该网关。
 - 8080 可能被占用,可用 `AG_ADDR` 改端口。
 
 ## 变更记录
+- 2026-12-18:第 0 步清理。删除根目录过期的 `agentgate/` 第一阶段拷贝;新增 MIT LICENSE;重写 README(一句话说明、能力列表、文档索引、任务工作台环境变量、目录结构、路线图);PROGRESS 更新日期、待办和接手后的计划。
 - 2026-12-01:新增 CLAUDE.md(含 Compact instructions)、本文件、.claude/settings.json 内容草稿。
 - 2026-12-01:package-lock.json 改用官方源生成(CI 无法访问国内镜像);`make web` 默认镜像从 npmmirror 换成腾讯镜像(npmmirror 缺 rollup 4.69.2,404);package.json 用 overrides 固定 rollup 4.69.1。

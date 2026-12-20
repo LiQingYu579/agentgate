@@ -1,0 +1,37 @@
+# 推送 v* 标签时，在 GitHub 的服务器上编译 Linux 二进制并创建 Release。
+# 已有标签的 Release 需要手动补一次（见发布说明）。
+name: Release
+
+on:
+  push:
+    tags: ['v*']
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    name: 编译并发布 Linux 二进制
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: 编译（前端嵌入二进制，版本号取自标签）
+        run: make build
+      - name: 打包
+        run: tar -czf "agentgate-${GITHUB_REF_NAME}-linux-amd64.tar.gz" -C bin agentgate
+      - name: 创建 Release 并上传附件
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          if gh release view "$GITHUB_REF_NAME" >/dev/null 2>&1; then
+            gh release upload "$GITHUB_REF_NAME" "agentgate-${GITHUB_REF_NAME}-linux-amd64.tar.gz" --clobber
+          else
+            gh release create "$GITHUB_REF_NAME" "agentgate-${GITHUB_REF_NAME}-linux-amd64.tar.gz" \
+              --title "$GITHUB_REF_NAME" --generate-notes
+          fi

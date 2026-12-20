@@ -1,14 +1,27 @@
-# agentgate
+# AgentGate
 
 [![CI](https://github.com/LiQingYu579/agentgate/actions/workflows/ci.yml/badge.svg)](https://github.com/LiQingYu579/agentgate/actions/workflows/ci.yml)
+[![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
 
-自托管的 Web 终端网关：在自己的 Linux 服务器上用 tmux 跑 Claude Code、Codex 等编码 Agent，
+在浏览器和手机里管理跑在 tmux 中的编码 Agent（Claude Code / Codex）。
+
+AgentGate 是一个自托管的 Web 终端网关：在自己的 Linux 服务器上用 tmux 跑 Claude Code、Codex 等编码 Agent，
 从电脑或手机浏览器随时接上去看、回答、继续。关掉网页、手机锁屏、换设备，Agent 都不会停。
+在终端之上还有一个任务工作台：在手机上派工、看代码改动、按行写评审意见、逐条确认复审结果。
 
-> 第四阶段：手机首页显示需要你处理的 Codex 会话，点卡片接入原终端。见[第四阶段讲解](docs/第四阶段讲解.md)和[从零读懂 AgentGate](docs/第三阶段讲解.md)。
-> 第五阶段：Web Push 已实现并在独立内网预览测试。见[锁屏通知讲解](docs/第五阶段讲解.md)。
-> 任务工作台：在手机上派工、查看提交差异、发回逐行意见和复审。配置自动交付后，主做会话和独立评审使用 Codex。见[任务工作台上手说明](docs/任务工作台.md)。
-> 思路参考了 [ihainan/corral](https://github.com/ihainan/corral)，代码从零编写。
+思路参考了 [ihainan/corral](https://github.com/ihainan/corral)，代码从零编写。
+
+<!-- 截图占位：拍一张手机上的任务页或终端页，放到 docs/screenshot.png 后在这里引用 -->
+
+## 能做什么
+
+- **Web 终端**：浏览器 xterm.js ⇄ WebSocket ⇄ Go 网关 ⇄ SSH ⇄ tmux。程序在 tmux 里运行，网关重启或浏览器断开都不影响。
+- **网关常驻会话**：输出环形缓冲、按偏移量续传、多窗口尺寸归属，手机切后台回来不用重画。
+- **手机优先**：可配置按键栏、提示词草稿与粘贴、PWA 安装。
+- **等你处理与 Web Push**：首页列出正在等待输入的 Codex 会话，点卡片接回原终端；支持锁屏推送。
+- **任务工作台（v0.10.0）**：把需求派给主做 Codex 会话；每个任务使用独立的 Git 分支和 worktree；交付时在独立副本里运行自测并记录退出码；通过后自动派发只读的独立 Codex 评审；可以在差异上按行写评审意见，主做逐条回应，验收人逐条确认。详见[任务工作台上手说明](docs/任务工作台.md)。
+
+## 架构
 
 ```
 浏览器 (xterm.js)  ──HTTPS/WebSocket──►  agentgate (Go)  ──SSH──►  Linux 主机
@@ -47,9 +60,31 @@ make run                                 # 编译并启动，监听 0.0.0.0:8080
 | `AG_SECURE_COOKIE` | 空 | 设为 `1` 时 Cookie 只走 HTTPS。放在 HTTPS 反向代理后面时打开 |
 | `AG_IDLE_TIMEOUT` | `12h` | 常驻会话没有任何浏览器查看超过这么久，网关断开 SSH（tmux 照常运行）。格式如 `30m`、`12h` |
 
+任务工作台是可选功能，不配置时上面的基础终端照常可用：
+
+| 变量 | 默认值 | 说明 |
+|---|---|---|
+| `AG_REVIEW_REPO` | 空 | 本机 Git 仓库的绝对路径。设置后启用独立只读 Codex 评审 |
+| `AG_REVIEW_OWNER_ID` | 空 | 启用自动评审时必填，可派发评审的 AgentGate 用户 ID |
+| `AG_REVIEW_CODEX` | `codex` | Codex CLI 路径 |
+| `AG_RELAY_TMUX_SOCKET` | 空 | 网关同一 Linux 账号下的 tmux 套接字路径。设置后启用向主做 Codex 会话投递消息（需要 Codex App Server） |
+| `AG_RELAY_OWNER_ID` / `AG_RELAY_HOST_ID` | 空 | 消息投递使用的工作台账号 ID 和主机记录 ID |
+| `AG_HANDOFF_CHECKS` | 空 | 交付自测命令数组的 JSON，例如 `[["go","test","-race","./..."]]`。设置后启用主做自动交付 |
+
+自动派工、自动交付和消息投递只适用于网关同一 Linux 账号下的本机 tmux 会话，主做会话需要以 Codex App Server 方式接入。
+完整说明和操作步骤见[任务工作台上手说明](docs/任务工作台.md)。
+
+## 文档
+
+- [任务工作台上手说明](docs/任务工作台.md)：派工、自动交付、独立评审、逐行意见和逐条复审
+- [从零读懂 AgentGate](docs/第三阶段讲解.md)：整体设计和工作原理
+- [第四阶段讲解](docs/第四阶段讲解.md)：等待检测与首页待处理列表
+- [锁屏通知讲解](docs/第五阶段讲解.md)：Web Push
+- [设计文档](docs/DESIGN.md) · [开发进度](docs/PROGRESS.md) · [更新记录](CHANGELOG.md)
+
 ## 安全说明
 
-第一阶段默认是**局域网内 HTTP**，登录密码和终端内容在局域网里是明文传输的。只在可信网络里用；
+默认是**局域网内 HTTP**，登录密码和终端内容在局域网里是明文传输的。只在可信网络里用；
 要从外网访问，请放在 HTTPS 反向代理（Caddy、Nginx）后面或用 Tailscale，并设置 `AG_SECURE_COOKIE=1`。
 网关能以你的身份 SSH 到主机，等同于拥有这台主机的 shell 权限。
 
@@ -87,18 +122,30 @@ internal/auth/      密码哈希（argon2id）、登录限速
 internal/store/     SQLite 数据访问
 internal/sshx/      SSH 连接、主机指纹、tmux 命令
 internal/term/      网关常驻会话：环形缓冲、订阅者、尺寸归属、会话管理器
-internal/server/    HTTP 路由、登录、主机管理、终端 WebSocket
+internal/attention/ Codex 等待状态检测
+internal/relay/     通过 Codex App Server 向主做会话投递消息
+internal/review/    交付自测、独立评审、Git 差异与 worktree
+internal/server/    HTTP 路由、登录、主机管理、终端 WebSocket、任务工作台接口
 web/src/            前端（TypeScript + xterm.js，无框架）
-scripts/            虚拟机环境安装脚本
+scripts/            虚拟机环境安装脚本、主做会话接回脚本
 deploy/             systemd 服务文件
 ```
 
 ## 路线图
 
+已完成：
+
 - [x] 第一阶段：Web 终端 + tmux 持久会话 + 断线重连
-- [x] 第二阶段：网关常驻会话 + 输出环形缓冲 + 按偏移量续传 + 多窗口尺寸归属（手机切后台回来不用重画）
-- [x] 第三阶段：可配置按键栏、提示词草稿和粘贴、PWA 安装配置（HTTPS 或本机回环地址）
+- [x] 第二阶段：网关常驻会话 + 输出环形缓冲 + 按偏移量续传 + 多窗口尺寸归属
+- [x] 第三阶段：可配置按键栏、提示词草稿和粘贴、PWA 安装配置
 - [x] 第四阶段：Codex 等待检测、首页待处理列表、接入原终端和处理后清除
-- [x] 第五阶段开发：Web Push 订阅、加密发送、点击返回终端
+- [x] 第五阶段：Web Push 订阅、加密发送、点击返回终端
+- [x] 任务工作台 v0.1–v0.10：任务交接、自动交付、独立评审、Git worktree 隔离、差异查看、逐行意见与逐条复审
+
+计划中：
+
+- [ ] 每个任务记录自己的仓库和目标分支
+- [ ] 合并预演（只读检查冲突）与验收后合并
+- [ ] Agent 适配层，接入 Claude Code 作为主做
 - [ ] 为 AgentGate 配置专用 HTTPS，完成 iPhone 锁屏投递验收
 - [ ] 读取 Agent 会话日志，渲染成结构化对话
