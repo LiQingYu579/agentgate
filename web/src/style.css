@@ -742,6 +742,96 @@ button.danger {
   clip-path: inset(50%);
   white-space: nowrap;
 }
+.task-list-entry { display: flex; align-items: center; gap: .55rem; min-width: 0; }
+.task-list-entry .task-row { min-width: 0; flex: 1; }
+.chat-open, .chat-strip a, .chat-head a {
+  display: inline-flex;
+  align-items: center;
+  min-height: 44px;
+  text-decoration: none;
+  font-weight: 600;
+}
+.chat-open, .chat-strip a {
+  flex: none;
+  padding: .5rem .8rem;
+  color: var(--text);
+  background: var(--card);
+  border: 1px solid var(--line);
+  border-radius: 12px;
+}
+.chat-open { color: var(--accent); border-color: currentColor; }
+.unread::after {
+  content: '';
+  width: .55rem;
+  height: .55rem;
+  margin-left: .4rem;
+  flex: none;
+  background: #e04b39;
+  border-radius: 50%;
+}
+.chat-page {
+  display: flex;
+  flex-direction: column;
+  margin: auto;
+  max-width: 800px;
+  background: var(--card);
+  height: 100dvh;
+  padding-top: env(safe-area-inset-top);
+}
+.chat-head, .chat-strip, .chat-compose > div:last-child {
+  display: flex;
+  align-items: center;
+  gap: .6rem;
+}
+.chat-head { padding: .35rem 1rem; justify-content: space-between; }
+.chat-head a { white-space: nowrap; flex: none; font-size: .9rem; }
+.chat-head a:nth-child(2) {
+  display: block;
+  flex: 0 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  line-height: 44px;
+  color: var(--text);
+  font-size: 1rem;
+}
+.chat-strip { padding: 0 1rem .65rem; overflow-x: auto; flex: none; }
+.chat-strip a { font-size: .9rem; max-width: 72%; overflow-wrap: anywhere; }
+.chat-strip [aria-current] { color: white; background: var(--accent); border-color: var(--accent); }
+.chat-log {
+  flex: 1;
+  overflow-y: auto;
+  overflow-anchor: none;
+  overscroll-behavior: contain;
+  padding: 1rem;
+  background: var(--bg);
+  border-block: 1px solid var(--line);
+}
+.chat-log button, .chat-jump { display: block; margin: 0 auto .8rem; }
+.chat-page [hidden] { display: none; }
+.chat-jump { margin: .35rem auto; }
+.chat-messages { display: grid; grid-template-columns: minmax(0, 1fr); gap: 1rem; }
+.chat-message {
+  justify-self: start;
+  max-width: 94%;
+  padding: .75rem .95rem;
+  line-height: 1.6;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  background: var(--card);
+  border: 1px solid var(--line);
+  border-radius: 4px 16px 16px;
+}
+.chat-message strong { font-size: .8rem; color: var(--muted); }
+.chat-message.user {
+  justify-self: end;
+  border-radius: 16px 4px 16px 16px;
+  background: color-mix(in srgb, var(--accent) 11%, var(--card));
+}
+.chat-compose { padding: .65rem 1rem max(.75rem, env(safe-area-inset-bottom)); }
+.chat-compose .hint { display: block; margin: 0 0 .45rem; font-size: .83rem; }
+.chat-compose textarea { flex: 1; min-width: 0; font: inherit; max-height: 22dvh; resize: vertical; }
+.chat-compose button { flex: none; min-height: 44px; }
 @media (max-width: 600px) {
   .size-hint,
   .latency {

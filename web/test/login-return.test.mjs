@@ -46,6 +46,7 @@ async function browser(initialHash, expireOnHosts = false) {
   }
   const modules = {
     './style.css': {},
+    './chat': { clearChats() {}, chatView: id => { taskID = id; return { root: node('chat'), dispose() {} } } },
     './api': { api, ApiError },
     './dom': { h: node, mount, timeAgo() {} },
     './terminal': { terminalView: (id, name, session, back, task) => {
@@ -93,6 +94,13 @@ async function browser(initialHash, expireOnHosts = false) {
 }
 
 const target = '#/term/3/codex-phone?from=attention'
+
+test('login preserves the intended task chat', async () => {
+  const page = await browser('#/tasks/17/chat')
+  await page.login()
+  assert.equal(page.taskID, 17)
+  assert.equal(page.location.hash, '#/tasks/17/chat')
+})
 
 test('a notification to the existing terminal wakes that view only', async () => {
   const page = await browser(target)

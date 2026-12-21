@@ -27,6 +27,7 @@ type Local struct {
 type Target struct {
 	Thread string
 	socket string
+	pinned bool
 }
 
 var threadID = regexp.MustCompile(`^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$`)
@@ -38,6 +39,18 @@ var errSelect = errors.New("请在主做窗格内用 codex resume 加完整对�
 // Codex explicitly resumed with a UUID or attached to its verified private
 // server. A name, title, or last-used thread is insufficient.
 func (r Local) Resolve(ctx context.Context, name, identity string) (Target, error) {
+	return r.resolve(ctx, name, identity, "")
+}
+
+// ResolveChat accepts only the original dispatch ID from the gateway database.
+func (r Local) ResolveChat(ctx context.Context, name, identity, thread string) (Target, error) {
+	if !managedName.MatchString(name) || !threadID.MatchString(thread) {
+		return Target{}, errSelect
+	}
+	return r.resolve(ctx, name, identity, thread)
+}
+
+func (r Local) resolve(ctx context.Context, name, identity, pinned string) (Target, error) {
 	if !sshx.ValidSessionName(name) || !sshx.ValidSessionIdentity(identity) {
 		return Target{}, errors.New("原 tmux 会话不可用")
 	}
@@ -72,8 +85,8 @@ func (r Local) Resolve(ctx context.Context, name, identity string) (Target, erro
 	thread := resumedThread(argv)
 	links, _ := exec.CommandContext(ctx, "ss", "-xanpH").Output()
 	socket := connectedDaemon(string(links), pid, os.Getuid())
-	if thread == "" {
-		return managedTarget(ctx, name, argv, socket)
+	if thread == "" || pinned != "" {
+		return managedTarget(ctx, name, argv, socket, pinned)
 	}
 	return Target{Thread: thread, socket: socket}, nil
 }
@@ -151,7 +164,7 @@ func probe(ctx context.Context, target Target) (*client, string, string) {
 	if err != nil {
 		return nil, "offline", "等待主做的 Codex 后台连接"
 	}
-	if target.Thread == "" || c.onlyThread() != target.Thread {
+	if !c.matches(target) {
 		c.conn.CloseNow()
 		return nil, "unavailable", "等待后台只接入已绑定的主做对话"
 	}

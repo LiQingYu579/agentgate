@@ -63,7 +63,7 @@ func (r Local) Activate(ctx context.Context, name, identity string) error {
 
 // An empty new thread has no persistent rollout to resume. Resolve it only
 // through this launcher's private socket and the actual foreground process.
-func managedTarget(ctx context.Context, name string, args []string, socket string) (Target, error) {
+func managedTarget(ctx context.Context, name string, args []string, socket, pinned string) (Target, error) {
 	wait := errors.New("正在等待独立主做，请打开终端检查登录或目录信任提示")
 	if !managedName.MatchString(name) {
 		return Target{}, errSelect
@@ -81,6 +81,12 @@ func managedTarget(ctx context.Context, name string, args []string, socket strin
 	if err != nil || actual != socket || filepath.Dir(actual) != filepath.Dir(expected) || !daemonPath.MatchString(filepath.Base(actual)) {
 		return Target{}, wait
 	}
+	if pinned != "" {
+		if pinned == source {
+			return Target{}, wait
+		}
+		return Target{Thread: pinned, socket: socket, pinned: true}, nil
+	}
 	c, err := dial(ctx, socket)
 	if err != nil {
 		return Target{}, wait
@@ -94,11 +100,35 @@ func managedTarget(ctx context.Context, name string, args []string, socket strin
 }
 
 func (c *client) onlyThread() string {
+	return c.loadedThread("")
+}
+
+func (c *client) matches(t Target) bool {
+	if t.pinned {
+		return threadID.MatchString(t.Thread) && c.loadedThread(t.Thread) == t.Thread
+	}
+	return t.Thread != "" && c.onlyThread() == t.Thread
+}
+
+func (c *client) loadedThread(pinned string) string {
 	var loaded struct {
 		Data       []string
 		NextCursor *string
 	}
-	if err := c.call("thread/loaded/list", map[string]int{"limit": 2}, &loaded); err != nil || len(loaded.Data) != 1 || loaded.NextCursor != nil {
+	if err := c.call("thread/loaded/list", map[string]int{"limit": 8}, &loaded); err != nil || loaded.NextCursor != nil {
+		return ""
+	}
+	// A private daemon may briefly load additional threads after dispatch.
+	// Never choose one by position when a task has a confirmed binding.
+	if pinned != "" {
+		for _, id := range loaded.Data {
+			if id == pinned {
+				return id
+			}
+		}
+		return ""
+	}
+	if len(loaded.Data) != 1 {
 		return ""
 	}
 	return loaded.Data[0]

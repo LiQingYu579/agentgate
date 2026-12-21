@@ -35,6 +35,7 @@ func TestDeliverDistinguishesAcceptedRejectedAndMissingReceipt(t *testing.T) {
 			}
 			const thread = "test-thread"
 			var starts atomic.Int32
+			var multiple atomic.Bool
 			server := &http.Server{Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				conn, err := websocket.Accept(w, r, nil)
 				if err != nil {
@@ -60,6 +61,9 @@ func TestDeliverDistinguishesAcceptedRejectedAndMissingReceipt(t *testing.T) {
 						reply["result"] = map[string]any{}
 					case "thread/loaded/list":
 						reply["result"] = map[string]any{"data": []string{thread}}
+						if multiple.Load() {
+							reply["result"] = map[string]any{"data": []string{thread, "11111111-1111-1111-1111-111111111111"}}
+						}
 					case "thread/read":
 						reply["result"] = map[string]any{"thread": map[string]any{
 							"id": thread, "status": map[string]string{"type": "idle"},
@@ -102,6 +106,21 @@ func TestDeliverDistinguishesAcceptedRejectedAndMissingReceipt(t *testing.T) {
 				t.Fatalf("probe failed: %s", state)
 			}
 			c.conn.CloseNow()
+			multiple.Store(true)
+			other, err := dial(ctx, path)
+			if err != nil {
+				t.Fatal(err)
+			}
+			bound := Target{Thread: "11111111-1111-1111-1111-111111111111", socket: path, pinned: true}
+			if other.onlyThread() != "" || !other.matches(bound) {
+				t.Fatal("ambiguous daemon must resolve only the pinned thread")
+			}
+			bound.Thread = "22222222-2222-2222-2222-222222222222"
+			if other.matches(bound) {
+				t.Fatal("matched absent thread")
+			}
+			other.conn.CloseNow()
+			multiple.Store(false)
 			if c, state, _ := probe(ctx, Target{Thread: "different", socket: path}); c != nil || state != "unavailable" || starts.Load() != 0 {
 				t.Fatal("probe accepted the wrong thread or started a turn")
 			}

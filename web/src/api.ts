@@ -81,12 +81,23 @@ export interface TaskEvent {
 }
 
 export interface Task {
+  chat?: boolean
   id: number
   title: string
   host_id: number | null
   lead: TaskSession
   reviewer: TaskSession
   latest: TaskEvent | null
+}
+
+export interface ChatMessage { id: string; role: 'user' | 'assistant'; text: string }
+export interface ChatPage {
+  thread: string
+  status: string
+  last: string
+  reply: string
+  cursor?: string
+  messages: ChatMessage[]
 }
 
 export interface LeadStatus {
@@ -208,6 +219,10 @@ export const api = {
   attention: (signal: AbortSignal) => request<Waiting[]>('GET', '/api/attention', undefined, signal),
   tasks: () => request<WorkbenchTask[]>('GET', '/api/tasks'),
   task: (id: number) => request<TaskDetail>('GET', `/api/tasks/${id}`),
+  chat: (id: number, signal: AbortSignal, cursor = '', preview = false) =>
+    request<ChatPage>('GET', `/api/tasks/${id}/chat?${preview ? 'preview=1' : 'cursor=' + encodeURIComponent(cursor)}`, undefined, signal),
+  sendChat: (id: number, data: {thread: string; after: string; text: string; key: string}) =>
+    request<{turn: string}>('POST', `/api/tasks/${id}/chat`, data),
   submissionDiff: (task: number, submission: number, compare: DiffComparison, file?: number) => request<SubmissionDiff>('GET',
     `/api/tasks/${task}/submissions/${submission}/diff?compare=${compare}${file === undefined ? '' : `&file=${file}`}`),
   decideReviewItem: (task: number, item: number, submission: number, resolved: boolean) =>

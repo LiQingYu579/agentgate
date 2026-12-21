@@ -10,6 +10,7 @@ import { clearComposerDrafts } from './composer'
 import { attentionView } from './attention'
 import { pushSettings } from './push'
 import { taskDetailView, tasksView } from './tasks'
+import { chatView, clearChats } from './chat'
 import type { TaskTerminal } from './connection'
 
 const app = document.getElementById('app')!
@@ -26,7 +27,7 @@ function go(hash: string) {
 
 function rememberReturnLink() {
   const path = location.hash.replace(/^#/, '').split('?')[0]
-  if (/^\/term\/\d+\/[A-Za-z0-9_-]{1,64}$|^\/tasks(?:\/\d+)?$/.test(path)) afterLogin = location.hash
+  if (/^\/term\/\d+\/[A-Za-z0-9_-]{1,64}$|^\/tasks(?:\/\d+(?:\/chat)?)?$/.test(path)) afterLogin = location.hash
 }
 
 function errorBox() {
@@ -50,6 +51,7 @@ async function guarded<T>(p: Promise<T>): Promise<T> {
   } catch (e) {
     if (e instanceof ApiError && e.status === 401) {
       rememberReturnLink()
+      clearChats()
       me = null
       go('#/login')
     }
@@ -183,6 +185,7 @@ async function hostsView() {
             onclick: async () => {
               await api.logout().catch(() => {})
               clearComposerDrafts()
+              clearChats()
               me = null
               go('#/login')
             },
@@ -405,7 +408,7 @@ async function termView(id: number, session: string) {
   let back = `#/host/${id}`
   if (from === 'attention') back = '#/hosts'
   if (from === 'tasks') back = '#/tasks'
-  if (task) back = `#/tasks/${task.id}`
+  if (task) back = `#/tasks/${task.id}${from === 'chat' ? '/chat' : ''}`
   const currentHash = location.hash
   try {
     const host = (await guarded(api.hosts())).find((x) => x.id === id)
@@ -451,6 +454,12 @@ async function route() {
 
   let m: RegExpMatchArray | null
   if (path === '/tasks') return mount(app, tasksView(guarded, go))
+  if ((m = path.match(/^\/tasks\/(\d+)\/chat$/))) {
+    const view = chatView(Number(m[1]), guarded)
+    mount(app, view.root)
+    cleanup = view.dispose
+    return
+  }
   if ((m = path.match(/^\/tasks\/(\d+)$/))) return mount(app, taskDetailView(Number(m[1]), guarded))
   if ((m = path.match(/^\/host\/(\d+)$/))) return hostView(Number(m[1]))
   if ((m = path.match(/^\/term\/(\d+)\/([A-Za-z0-9_-]{1,64})$/))) return termView(Number(m[1]), m[2])

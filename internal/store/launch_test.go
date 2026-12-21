@@ -74,4 +74,27 @@ func TestTaskLaunchReservationAndHistoryScope(t *testing.T) {
 	check(u+1, host, "/project", 0)
 	check(u, host+1, "/project", 0)
 	check(u, host, "/elsewhere", 0)
+	task, err = s.GetTask(ctx, u, id)
+	if err != nil || !task.Chat || task.ChatThread != "conversation" {
+		t.Fatal(task, err)
+	}
+	for _, c := range []struct {
+		user               int64
+		thread, after, key string
+		want               bool
+	}{
+		{u + 1, "conversation", "a", "1", false}, {u, "other", "a", "1", false},
+		{u, "conversation", "a", "1", true}, {u, "conversation", "a", "2", false},
+		{u, "conversation", "b", "1", false}, {u, "conversation", "b", "2", true},
+	} {
+		if ok, err := s.ClaimChat(ctx, c.user, id, c.thread, c.after, c.key); err != nil || ok != c.want {
+			t.Fatal(c, err)
+		}
+	}
+	if err := s.ReleaseRejectedChat(ctx, id, "2"); err != nil {
+		t.Fatal(err)
+	}
+	if ok, err := s.ClaimChat(ctx, u, id, "conversation", "b", "3"); err != nil || !ok {
+		t.Fatal(err)
+	}
 }

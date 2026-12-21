@@ -3,6 +3,7 @@ import { h, mount } from './dom'
 import { formatReviewReport } from './review-report'
 import { referenceLabel, submissionDiffView } from './task-diff'
 import { launchForm } from './task-launch'
+import { watchChats } from './chat'
 
 type Guard = <T>(request: Promise<T>) => Promise<T>
 
@@ -88,10 +89,11 @@ function renderWorkbench(tasks: WorkbenchTask[]) {
     const group = entries.filter((entry) => entry.group === id)
     if (group.length === 0) return []
     const rows = h('div', { class: 'list' }, ...group.map(({ task, label }) =>
-      h('a', { class: 'row task-row', href: `#/tasks/${task.id}` },
+      h('div', { class: 'task-list-entry' }, h('a', { class: 'row task-row', href: `#/tasks/${task.id}` },
         h('span', { class: 'task-role' }, h('span', { class: 'name' }, task.title),
           h('span', { class: 'hint mono' }, task.lead.name)),
-        h('span', { class: 'workbench-status' }, label))))
+        h('span', { class: 'workbench-status' }, label)),
+      task.chat ? h('a', { class: 'chat-open', 'data-chat': id === 'done' ? undefined : String(task.id), href: `#/tasks/${task.id}/chat` }, '聊天') : null)))
     if (id === 'done') {
       return [h('section', { class: 'card workbench-group' }, disclosure(`${title}（${group.length}）`, 'workbench-done', rows))]
     }
@@ -103,6 +105,7 @@ export function tasksView(guard: Guard, go: (hash: string) => void) {
   const err = errorLine()
   const list = h('section', { class: 'list', 'aria-label': '任务列表' }, h('p', { class: 'hint' }, '正在加载任务…'))
   const createBody = h('div')
+  watchChats(list, guard)
   const create = disclosure('新建任务', 'create-task', createBody)
   const root = h('div', { class: 'page' }, heading('#/hosts', '← 主机', '任务'), err,
     h('section', { class: 'card' }, create), list)
@@ -722,6 +725,7 @@ export function taskDetailView(id: number, guard: Guard) {
       const sections = [header, stale,
         h('section', { class: 'card task-current', 'aria-label': '任务进度' },
           taskProgress(task, attempt, submission),
+          task.chat ? h('a', { class: 'chat-open', href: `#/tasks/${task.id}/chat` }, '主做聊天') : null,
           task.can_relay && (latest?.kind === 'changes_requested' || (!latest && dispatch && dispatch.state !== 'failed'))
             ? leadCheck(task, guard) : null,
           feedbackProgress(task, attempt, guard, refresh),

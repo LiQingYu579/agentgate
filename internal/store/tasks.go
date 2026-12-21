@@ -28,6 +28,13 @@ CREATE TABLE IF NOT EXISTS task_launches (
 	source_task INTEGER NOT NULL,
 	UNIQUE(user_id, request_key)
 );
+CREATE TABLE IF NOT EXISTS task_chat_sends (
+	task_id INTEGER NOT NULL REFERENCES tasks(id) ON DELETE CASCADE,
+	after_turn TEXT NOT NULL,
+	request_key TEXT NOT NULL,
+	PRIMARY KEY(task_id,after_turn),
+	UNIQUE(task_id,request_key)
+);
 CREATE TABLE IF NOT EXISTS task_workspaces (
 	task_id INTEGER PRIMARY KEY REFERENCES tasks(id) ON DELETE CASCADE,
 	repo TEXT NOT NULL,
@@ -127,13 +134,15 @@ type TaskSession struct {
 }
 
 type Task struct {
-	ID        int64          `json:"id"`
-	Title     string         `json:"title"`
-	HostID    *int64         `json:"host_id"`
-	Lead      TaskSession    `json:"lead"`
-	Reviewer  TaskSession    `json:"reviewer"`
-	Latest    *TaskEvent     `json:"latest"`
-	Workspace *TaskWorkspace `json:"-"`
+	ID         int64          `json:"id"`
+	Title      string         `json:"title"`
+	HostID     *int64         `json:"host_id"`
+	Lead       TaskSession    `json:"lead"`
+	Reviewer   TaskSession    `json:"reviewer"`
+	Latest     *TaskEvent     `json:"latest"`
+	Workspace  *TaskWorkspace `json:"-"`
+	ChatThread string         `json:"-"`
+	Chat       bool           `json:"chat,omitempty"`
 }
 
 type TaskWorkspace struct {
@@ -162,7 +171,9 @@ type TaskEvent struct {
 }
 
 const taskColumns = `t.id, t.title, t.host_id, t.lead_name, t.lead_identity,
-	       t.reviewer_name, t.reviewer_identity, e.id, e.kind, e.revision, e.note, e.created_at, w.repo, w.base`
+	       t.reviewer_name, t.reviewer_identity, e.id, e.kind, e.revision, e.note, e.created_at, w.repo, w.base,
+	       COALESCE((SELECT cd.thread FROM task_launches cl JOIN task_dispatches cd ON cd.task_id=cl.task_id
+	         WHERE cl.task_id=t.id AND cl.user_id=t.user_id AND cd.state='sent' AND cd.repo=w.repo), '')`
 
 const taskFrom = `
 	FROM tasks t
@@ -175,7 +186,7 @@ func scanTask(row interface{ Scan(...any) error }, extra ...any) (Task, error) {
 	var id, created sql.NullInt64
 	var kind, revision, note, repo, base sql.NullString
 	fields := []any{&task.ID, &task.Title, &task.HostID, &task.Lead.Name, &task.Lead.Identity,
-		&task.Reviewer.Name, &task.Reviewer.Identity, &id, &kind, &revision, &note, &created, &repo, &base}
+		&task.Reviewer.Name, &task.Reviewer.Identity, &id, &kind, &revision, &note, &created, &repo, &base, &task.ChatThread}
 	err := row.Scan(append(fields, extra...)...)
 	if errors.Is(err, sql.ErrNoRows) {
 		return Task{}, ErrNotFound
@@ -189,6 +200,7 @@ func scanTask(row interface{ Scan(...any) error }, extra ...any) (Task, error) {
 	if repo.Valid {
 		task.Workspace = &TaskWorkspace{Repo: repo.String, Base: base.String}
 	}
+	task.Chat = task.ChatThread != "" && task.HostID != nil
 	return task, nil
 }
 
