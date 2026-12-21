@@ -580,6 +580,17 @@ button.danger {
   opacity: 0.55;
   cursor: default;
 }
+.lead-check {
+  border-left: 3px solid var(--accent);
+  background: var(--bg);
+  border-radius: 6px;
+  padding: 0.8rem;
+  margin-block: 0.65rem;
+  overflow-wrap: anywhere;
+}
+.lead-check .task-actions { margin-top: 0.5rem; align-items: center; }
+.lead-resume { flex: 1 0 100%; font-size: 0.9rem; line-height: 1.5; }
+.lead-resume button { margin-top: 0.35rem; background: var(--accent); }
 .terminal-copy-notice {
   font-size: 0.85rem;
 }

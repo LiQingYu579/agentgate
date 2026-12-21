@@ -7,7 +7,9 @@ import (
 	"net"
 	"net/http"
 	"os"
+	"os/exec"
 	"path/filepath"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -95,6 +97,14 @@ func TestDeliverDistinguishesAcceptedRejectedAndMissingReceipt(t *testing.T) {
 			ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
 			defer cancel()
 			claims := 0
+			c, state, _ := probe(ctx, Target{Thread: thread, socket: path})
+			if c == nil || state != "ready" {
+				t.Fatalf("probe failed: %s", state)
+			}
+			c.conn.CloseNow()
+			if c, state, _ := probe(ctx, Target{Thread: "different", socket: path}); c != nil || state != "unavailable" || starts.Load() != 0 {
+				t.Fatal("probe accepted the wrong thread or started a turn")
+			}
 			got, _, turn := (Local{}).Deliver(ctx, Target{Thread: thread, socket: path}, "review", "/repo", func() bool {
 				claims++
 				return true
@@ -113,5 +123,47 @@ func TestDeliverDistinguishesAcceptedRejectedAndMissingReceipt(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+func TestLeadRecoveryOnlyForOriginalSingleShell(t *testing.T) {
+	if _, err := exec.LookPath("tmux"); err != nil {
+		t.Skip("tmux unavailable")
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 8*time.Second)
+	defer cancel()
+	r := Local{TmuxSocket: filepath.Join(t.TempDir(), "qa.sock")}
+	tmux := func(args ...string) string {
+		t.Helper()
+		out, err := exec.CommandContext(ctx, "tmux", append([]string{"-S", r.TmuxSocket, "-f", "/dev/null"}, args...)...).Output()
+		if err != nil {
+			t.Fatal(err)
+		}
+		return strings.TrimSpace(string(out))
+	}
+	tmux("new-session", "-d", "-s", "lead", "/bin/bash", "--noprofile", "--norc", "-i")
+	defer exec.Command("tmux", "-S", r.TmuxSocket, "kill-server").Run()
+	identity := tmux("display-message", "-p", "-t", "lead", "#{pid}:#{start_time}:#{session_id}:#{session_created}")
+	const id = "00000000-0000-0000-0000-000000000001"
+	var got LeadStatus
+	for i := 0; i < 50; i++ {
+		got = r.Inspect(ctx, "lead", identity, 7, 5, id)
+		if got.State == "shell" {
+			break
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	if got.State != "shell" || !strings.HasSuffix(got.Command, " "+id) || got.SourceTask != 5 {
+		t.Fatalf("unexpected suggestion: %+v", got)
+	}
+	if r.Inspect(ctx, "lead", identity, 7, 7, id+"\n").Command != "" {
+		t.Fatal("unsafe command")
+	}
+	if r.Inspect(ctx, "lead", identity+"0", 7, 7, id).Command != "" {
+		t.Fatal("wrong session")
+	}
+	tmux("split-window", "-d", "-t", "lead")
+	if r.Inspect(ctx, "lead", identity, 7, 7, id).Command != "" {
+		t.Fatal("ambiguous pane")
 	}
 }

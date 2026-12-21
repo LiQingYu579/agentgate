@@ -7,6 +7,7 @@ import { TermConnection, type Status, type TaskTerminal } from './connection'
 import { h } from './dom'
 import { createComposer } from './composer'
 import { createKeybar } from './keybar'
+import { leadResume } from './lead-resume'
 
 const STATUS_TEXT: Record<Status, string> = {
   connecting: '连接中…',
@@ -169,6 +170,7 @@ export function terminalView(hostId: number, hostName: string, session: string, 
       h('button', { type: 'button', onclick: composer.open }, '写提示词'),
       copyBtn,
       h('button', { type: 'button', onclick: keys.open }, '按键设置'),
+      ...(task?.role === 'lead' ? leadResume(Number(task.id), send) : []),
       copyNotice,
     ),
     composer.dialog,

@@ -176,13 +176,39 @@ func (s *Server) handleGetTask(w http.ResponseWriter, r *http.Request, u *store.
 	}{task, history, reviewRepo, s.canRelay(u.ID, task), command, handoffs, canDispatch && task.Latest == nil, dispatches, workspace, items})
 }
 
+func (s *Server) handleLeadStatus(w http.ResponseWriter, r *http.Request, u *store.User) {
+	w.Header().Set("Cache-Control", "no-store")
+	id, ok := pathID(w, r)
+	if !ok {
+		return
+	}
+	ctx, cancel := context.WithTimeout(r.Context(), 4*time.Second)
+	defer cancel()
+	task, err := s.store.GetTask(ctx, u.ID, id)
+	if err != nil {
+		s.writeTaskError(w, err)
+		return
+	}
+	if !s.canRelay(u.ID, task) {
+		writeErr(w, http.StatusForbidden, "该任务未启用主做投递")
+		return
+	}
+	source, thread, err := s.store.LeadThread(ctx, u.ID, id)
+	if err != nil {
+		s.writeTaskError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, s.cfg.Relay.Inspect(ctx, task.Lead.Name, task.Lead.Identity, id, source, thread))
+}
+
 func (s *Server) handleTaskDispatch(w http.ResponseWriter, r *http.Request, u *store.User) {
 	id, ok := pathID(w, r)
 	if !ok {
 		return
 	}
 	var req struct {
-		Note string `json:"note"`
+		Note   string `json:"note"`
+		Thread string `json:"thread"`
 	}
 	if !readJSON(w, r, &req) {
 		return
@@ -206,6 +232,10 @@ func (s *Server) handleTaskDispatch(w http.ResponseWriter, r *http.Request, u *s
 	target, err := s.cfg.Relay.Resolve(ctx, task.Lead.Name, task.Lead.Identity)
 	if err != nil {
 		writeErr(w, http.StatusConflict, err.Error())
+		return
+	}
+	if req.Thread != "" && req.Thread != target.Thread {
+		writeErr(w, http.StatusConflict, "主做对话已切换，未派工。请重新检查并确认对话。")
 		return
 	}
 	cancel()

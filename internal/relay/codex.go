@@ -31,6 +31,8 @@ type Target struct {
 
 var threadID = regexp.MustCompile(`^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$`)
 var daemonPath = regexp.MustCompile(`^[a-f0-9]{64}$`)
+var errShell = errors.New("主做终端已回到命令行，请先接回 Codex")
+var errSelect = errors.New("请在主做窗格内用 codex resume 加完整对话 ID 接回原对话")
 
 // Resolve requires one pane in the original tmux session and a foreground
 // Codex explicitly resumed with a UUID. A name, title, or last-used thread is
@@ -53,8 +55,14 @@ func (r Local) Resolve(ctx context.Context, name, identity string) (Target, erro
 	pid := foreground(panePID)
 	proc := "/proc/" + strconv.Itoa(pid)
 	exe, err := os.Readlink(proc + "/exe")
+	if pid == panePID && err == nil {
+		switch filepath.Base(exe) {
+		case "bash", "zsh", "sh", "dash":
+			return Target{}, errShell
+		}
+	}
 	if pid <= 0 || err != nil || filepath.Base(exe) != "codex" {
-		return Target{}, errors.New("请在主做窗格内用 codex resume 加完整对话 ID 接回原对话")
+		return Target{}, errors.New("无法确认前台程序，请检查主做终端")
 	}
 	args, err := os.ReadFile(proc + "/cmdline")
 	if err != nil {
@@ -62,7 +70,7 @@ func (r Local) Resolve(ctx context.Context, name, identity string) (Target, erro
 	}
 	thread := resumedThread(strings.Split(string(args), "\x00"))
 	if thread == "" {
-		return Target{}, errors.New("请在主做窗格内用 codex resume 加完整对话 ID 接回原对话")
+		return Target{}, errSelect
 	}
 	links, _ := exec.CommandContext(ctx, "ss", "-xanpH").Output()
 	return Target{Thread: thread, socket: connectedDaemon(string(links), pid, os.Getuid())}, nil
@@ -128,28 +136,27 @@ type client struct {
 	next int
 }
 
-// Deliver probes the connected daemon before claiming a send. Once turn/start
-// is attempted, losing the receipt is ambiguous and must never retry silently.
-func (r Local) Deliver(ctx context.Context, target Target, message, workdir string, claim func() bool) (state, detail, turn string) {
+// probe only reads thread metadata. The caller owns the connection on success.
+func probe(ctx context.Context, target Target) (*client, string, string) {
 	if target.socket == "" {
-		return "pending", "等待主做接入 Codex 后台", ""
+		return nil, "offline", "等待主做接入 Codex 后台"
 	}
 	st, err := os.Lstat(target.socket)
 	if err != nil || st.Mode()&os.ModeSocket == 0 {
-		return "pending", "等待主做的 Codex 后台连接", ""
+		return nil, "offline", "等待主做的 Codex 后台连接"
 	}
 	c, err := dial(ctx, target.socket)
 	if err != nil {
-		return "pending", "等待主做的 Codex 后台连接", ""
+		return nil, "offline", "等待主做的 Codex 后台连接"
 	}
-	defer c.conn.CloseNow()
 	var loaded struct {
 		Data       []string `json:"data"`
 		NextCursor *string  `json:"nextCursor"`
 	}
 	err = c.call("thread/loaded/list", map[string]int{"limit": 2}, &loaded)
 	if err != nil || len(loaded.Data) != 1 || loaded.Data[0] != target.Thread || loaded.NextCursor != nil {
-		return "pending", "等待后台只接入已绑定的主做对话", ""
+		c.conn.CloseNow()
+		return nil, "unavailable", "等待后台只接入已绑定的主做对话"
 	}
 	var data struct {
 		Thread struct {
@@ -158,9 +165,28 @@ func (r Local) Deliver(ctx context.Context, target Target, message, workdir stri
 		} `json:"thread"`
 	}
 	err = c.call("thread/read", map[string]any{"threadId": target.Thread, "includeTurns": false}, &data)
-	if err != nil || data.Thread.ID != target.Thread || data.Thread.Status.Type != "idle" {
-		return "pending", "等待原 Codex 对话空闲", ""
+	if err != nil || data.Thread.ID != target.Thread {
+		c.conn.CloseNow()
+		return nil, "unavailable", "暂时无法核对主做对话"
 	}
+	if data.Thread.Status.Type != "idle" {
+		c.conn.CloseNow()
+		if data.Thread.Status.Type == "active" {
+			return nil, "busy", "等待原 Codex 对话空闲"
+		}
+		return nil, "unavailable", "主做对话尚未就绪，请检查终端"
+	}
+	return c, "ready", "主做已就绪"
+}
+
+// Deliver probes the connected daemon before claiming a send. Once turn/start
+// is attempted, losing the receipt is ambiguous and must never retry silently.
+func (r Local) Deliver(ctx context.Context, target Target, message, workdir string, claim func() bool) (state, detail, turn string) {
+	c, _, detail := probe(ctx, target)
+	if c == nil {
+		return "pending", detail, ""
+	}
+	defer c.conn.CloseNow()
 	if !claim() {
 		return "", "", ""
 	}
@@ -174,7 +200,7 @@ func (r Local) Deliver(ctx context.Context, target Target, message, workdir stri
 	if workdir != "" {
 		params["cwd"] = workdir
 	}
-	err = c.call("turn/start", params, &receipt)
+	err := c.call("turn/start", params, &receipt)
 	var rejected rpcError
 	if errors.As(err, &rejected) {
 		return "failed", "Codex 拒绝接收，请核对主做终端", ""

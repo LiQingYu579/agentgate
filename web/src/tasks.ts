@@ -338,6 +338,8 @@ function reviewItemsPanel(task: TaskDetail, submission: TaskEvent | undefined, e
   const items = (task.review_items ?? []).filter((item) => !item.resolved_by || item.resolved_by === submission?.id)
   if (!items.length) return null
   return h('section', { class: 'task-review review-items' }, h('h3', {}, '逐条复审'),
+    editable && items.some(item => !item.resolved_by)
+      ? h('p', {}, '先核对修改，逐条点「确认已解决」，再点「评审通过」。有遗漏可继续发回修改。') : null,
     h('ul', { class: 'task-history' }, ...items.map((item) => {
       const error = errorLine()
       const decision = editable && submission && h('button', { type: 'button', class: 'small secondary', onclick: async () => {
@@ -438,6 +440,36 @@ function historyRow(event: TaskEvent, current: boolean, diffFor: (id: number) =>
   return h('li', {}, content)
 }
 
+function leadCheck(task: TaskDetail, guard: Guard, onTarget?: (thread: string) => void) {
+  const result = h('div', { role: 'status' })
+  const retry = h('button', { type: 'button', class: 'small secondary', onclick: () => void check() }, '重新检查')
+  const terminal = h('a', { class: 'task-link', target: '_blank', rel: 'noopener',
+    href: `#/term/${task.host_id}/${encodeURIComponent(task.lead.name)}?task=${task.id}&role=lead` }, '打开主做终端')
+  const check = async () => {
+    if (retry.disabled) return
+    retry.disabled = true
+    onTarget?.('')
+    mount(result, h('strong', {}, '正在检查主做…'))
+    try {
+      const status = await guard(api.leadStatus(task.id))
+      const queued = status.state === 'busy'
+      const usable = status.state === 'ready' || queued
+      if (usable && status.thread) onTarget?.(status.thread)
+      const origin = status.source_task && status.source_task !== task.id ? `任务 #${status.source_task} 的历史对话` : '对话'
+      const help = status.command ? '打开主做终端，点「接回主做」。接回后回到这里重新检查。'
+        : queued && onTarget ? '可以先派工，等对话空闲后发送。' : ''
+      mount(result, h('strong', {}, status.detail),
+        h('p', { class: 'hint' }, task.lead.name, status.thread ? ` · ${origin} ${status.thread.slice(0, 8)}` : '', help ? ` · ${help}` : ''))
+    } catch {
+      mount(result, h('strong', {}, '暂时无法检查主做，请重试或打开终端核对。'))
+    } finally {
+      retry.disabled = false
+    }
+  }
+  void check()
+  return h('div', { class: 'lead-check' }, result, h('div', { class: 'task-actions' }, retry, terminal))
+}
+
 function dispatchSection(task: TaskDetail, guard: Guard, refresh: () => Promise<void>) {
   const history = task.dispatches ?? []
   if (!task.can_dispatch && history.length === 0) return null
@@ -446,23 +478,32 @@ function dispatchSection(task: TaskDetail, guard: Guard, refresh: () => Promise<
   if (task.can_dispatch && (!last || last.state === 'failed')) {
     const note = h('textarea', { rows: 4, required: true, maxLength: 3000 })
     note.value = last?.note ?? ''
-    const submit = h('button', { type: 'submit' }, '交给主做')
+    const submit = h('button', { type: 'submit', disabled: true }, '交给主做')
+    let thread = ''
+    let sending = false
+    const status = leadCheck(task, guard, (id) => {
+      thread = id
+      submit.disabled = sending || !thread
+    })
     const error = errorLine()
-    form = h('form', {},
+    form = h('form', { 'aria-label': '主做派工' },
+      status,
       field('任务要求', note),
       h('p', { class: 'hint' }, '需求和交付命令会一起送到主做 Codex。'),
       error, h('div', { class: 'task-actions' }, submit))
     form.addEventListener('submit', async (event) => {
       event.preventDefault()
-      if (submit.disabled) return
+      if (submit.disabled || !thread || sending) return
       if (!note.value.trim()) return showError(error, '请填写任务要求。')
       error.hidden = true
+      sending = true
       submit.disabled = true
       try {
-        await guard(api.dispatchTask(task.id, note.value.trim()))
+        await guard(api.dispatchTask(task.id, note.value.trim(), thread))
         await refresh()
       } catch (err) {
-        submit.disabled = false
+        sending = false
+        submit.disabled = !thread
         showError(error, err)
       }
     })
@@ -646,6 +687,8 @@ export function taskDetailView(id: number, guard: Guard) {
       const sections = [header, stale,
         h('section', { class: 'card task-current', 'aria-label': '任务进度' },
           taskProgress(task, attempt, submission),
+          task.can_relay && (latest?.kind === 'changes_requested' || (!latest && dispatch && dispatch.state !== 'failed'))
+            ? leadCheck(task, guard) : null,
           feedbackProgress(task, attempt, guard, refresh),
           worktreeDetails(task),
           dispatchSection(task, guard, refresh),

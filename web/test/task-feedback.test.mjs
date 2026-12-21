@@ -13,11 +13,12 @@ const { outputText: diffCode } = ts.transpileModule(await readFile(new URL('../s
 })
 
 // Exercise the task view with a controlled server snapshot and polling clock.
-async function openTask() {
+async function openTask(leadStatus) {
   const submission = { kind: 'submit', id: 1, revision: 'a'.repeat(40), created_at: 1 }
   const task = { id: 7, title: 'QA', lead: { name: 'main' }, reviewer: {}, can_relay: true,
     latest: submission, history: [submission] }
   let tick
+  if (leadStatus) Object.assign(task, { latest: undefined, history: [], can_dispatch: true, host_id: 1 })
   const calls = []
   const h = (tag, props = {}, ...children) => ({
     tag, children, value: '', isConnected: true, ...props,
@@ -28,7 +29,8 @@ async function openTask() {
     scrollIntoView() {}, focus() {},
   })
   const modules = {
-    './api': { api: { task: async () => task, feedbackDelivery: async (...args) => calls.push(args),
+    './api': { api: { task: async () => task, leadStatus, dispatchTask: async (...args) => calls.push(args),
+      feedbackDelivery: async (...args) => calls.push(args),
       submissionDiff: async () => ({ base: 'b'.repeat(40), revision: submission.revision,
         files: [{path: 'guide.md', added: 1, deleted: 1}],
         patch: 'diff --git a/guide.md b/guide.md\n@@ -3 +3 @@\n-old\n+new\n' }) } },
@@ -60,6 +62,22 @@ async function openTask() {
     },
   }
 }
+
+test('preflight preserves the requirement and pins dispatch to the checked thread', async () => {
+  let state = 'shell'
+  const page = await openTask(async () => ({ state, thread: 'thread-123', detail: state }))
+  const submit = page.button('交给主做')
+  assert.equal(submit.disabled, true)
+  const note = page.nodes().find(n => n.tag === 'textarea' && n.required)
+  note.value = '手机草稿'
+  state = 'ready'
+  page.button('重新检查').onclick()
+  await page.settle()
+  assert.equal(note.value, '手机草稿')
+  assert.equal(submit.disabled, false)
+  await page.nodes().find(n => n['aria-label'] === '主做派工').onsubmit({ preventDefault() {} })
+  assert.deepEqual(page.calls, [[7, '手机草稿', 'thread-123']])
+})
 
 test('line review opens from the diff and keeps original and submitted lines separate', async () => {
   const page = await openTask()

@@ -84,6 +84,14 @@ export interface Task {
   latest: TaskEvent | null
 }
 
+export interface LeadStatus {
+  state: 'ready' | 'busy' | 'shell' | 'unbound' | 'offline' | 'mismatch' | 'unavailable'
+  detail: string
+  thread?: string
+  command?: string
+  source_task?: number
+}
+
 export interface TaskDetail extends Task {
   history: TaskEvent[]
   review_repo?: string
@@ -198,7 +206,8 @@ export const api = {
     `/api/tasks/${task}/submissions/${submission}/diff?compare=${compare}${file === undefined ? '' : `&file=${file}`}`),
   decideReviewItem: (task: number, item: number, submission: number, resolved: boolean) =>
     request<{resolved: boolean}>('POST', `/api/tasks/${task}/review-items/${item}`, { submission_id: submission, resolved }),
-  dispatchTask: (id: number, note: string) => request<{ id: number }>('POST', `/api/tasks/${id}/dispatch`, { note }),
+  leadStatus: (id: number) => request<LeadStatus>('GET', `/api/tasks/${id}/lead-status`),
+  dispatchTask: (id: number, note: string, thread: string) => request<{ id: number }>('POST', `/api/tasks/${id}/dispatch`, { note, thread }),
   feedbackDelivery: (id: number, event: number, key: string, action: 'retry' | 'check') =>
     request<{ ok: boolean }>('POST', `/api/tasks/${id}/feedback-delivery`, { event, receipt_key: key, action }),
   prepareWorktree: (id: number) => request<TaskWorktree>('POST', `/api/tasks/${id}/worktree`),

@@ -11,6 +11,7 @@ import (
 	"testing"
 
 	"github.com/LiQingYu579/agentgate/internal/auth"
+	"github.com/LiQingYu579/agentgate/internal/relay"
 	"github.com/LiQingYu579/agentgate/internal/review"
 	"github.com/LiQingYu579/agentgate/internal/store"
 )
@@ -38,6 +39,19 @@ func TestTaskHandoffsAreOwnerAndRevisionBound(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	const url = "/api/tasks/1/lead-status"
+	if status, _ := e.do(t, "GET", url, nil, false); status != 403 {
+		t.Fatalf("relay disabled: %d", status)
+	}
+	e.srv.cfg.Relay = &relay.Local{TmuxSocket: t.TempDir() + "/missing"}
+	e.srv.cfg.RelayOwner, e.srv.cfg.RelayHost = 1, 1
+	if status, body := e.do(t, "GET", url, nil, false); status != 200 || body["state"] != "unavailable" || body["command"] != nil {
+		t.Fatalf("missing session: %d %v", status, body)
+	}
+	if status, _ := e.do(t, "GET", "/api/tasks/999/lead-status", nil, false); status != 404 {
+		t.Fatalf("missing task: %d", status)
+	}
+	e.srv.cfg.Relay = nil
 	listed := func(reviewState, kind string) {
 		t.Helper()
 		response, err := e.c.Get(e.ts.URL + "/api/tasks")

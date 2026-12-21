@@ -19,7 +19,8 @@ func TestDispatchUsesDeliveryQueueAndDoesNotResendUnknownTurn(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	task, err := s.CreateTask(ctx, owner, host, "test dispatch", TaskSession{Name: "lead"}, TaskSession{Name: "review"})
+	lead := TaskSession{Name: "lead", Identity: "1:2:$0:3"}
+	task, err := s.CreateTask(ctx, owner, host, "test dispatch", lead, TaskSession{Name: "review"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -32,6 +33,16 @@ func TestDispatchUsesDeliveryQueueAndDoesNotResendUnknownTurn(t *testing.T) {
 		return id
 	}
 	id := queue()
+	if source, thread, err := s.LeadThread(ctx, owner, task); err != nil || source != task || thread != "thread" {
+		t.Fatalf("missing own thread: %v %v %v", source, thread, err)
+	}
+	next, err := s.CreateTask(ctx, owner, host, "next", lead, TaskSession{Name: "review"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, thread, err := s.LeadThread(ctx, owner, next); err != nil || thread != "" {
+		t.Fatal("pending dispatch leaked to another task", err)
+	}
 	if queue() != id {
 		t.Fatal("duplicate request created another dispatch")
 	}
@@ -60,6 +71,26 @@ func TestDispatchUsesDeliveryQueueAndDoesNotResendUnknownTurn(t *testing.T) {
 	history, err := s.TaskDispatches(ctx, owner, task)
 	if err != nil || len(history) != 1 || history[0].State != "unknown" {
 		t.Fatalf("missing unknown receipt: %+v %v", history, err)
+	}
+	if _, thread, err := s.LeadThread(ctx, owner, next); err != nil || thread != "" {
+		t.Fatal("unknown receipt suggested", err)
+	}
+	if _, err := s.db.ExecContext(ctx, `UPDATE task_dispatches SET state='sent' WHERE id=?`, id); err != nil {
+		t.Fatal(err)
+	}
+	if source, thread, err := s.LeadThread(ctx, owner, next); err != nil || source != task || thread != "thread" {
+		t.Fatal("same terminal suggestion missing", err)
+	}
+	if _, thread, err := s.LeadThread(ctx, owner+1, next); err != nil || thread != "" {
+		t.Fatal("cross-account suggestion", err)
+	}
+	lead.Identity = "1:2:$1:4"
+	replacement, err := s.CreateTask(ctx, owner, host, "recreated", lead, TaskSession{Name: "review"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, thread, err := s.LeadThread(ctx, owner, replacement); err != nil || thread != "" {
+		t.Fatal("recreated terminal suggestion", err)
 	}
 }
 
