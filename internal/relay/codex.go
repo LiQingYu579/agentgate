@@ -50,6 +50,38 @@ func (r Local) ResolveChat(ctx context.Context, name, identity, thread string) (
 	return r.resolve(ctx, name, identity, thread)
 }
 
+// ResolveBound verifies the original dispatched conversation even while it is
+// working. A managed daemon can load extra threads during a tool call.
+func (r Local) ResolveBound(ctx context.Context, name, identity, thread string) (Target, error) {
+	if thread == "" {
+		return r.Resolve(ctx, name, identity)
+	}
+	t, err := r.ResolveChat(ctx, name, identity, thread)
+	if errors.Is(err, errSelect) {
+		// An explicitly resumed CLI must still name the exact original thread.
+		t, err = r.Resolve(ctx, name, identity)
+	}
+	if err != nil {
+		return Target{}, err
+	}
+	return verifyBound(ctx, t, thread)
+}
+
+func verifyBound(ctx context.Context, t Target, thread string) (Target, error) {
+	if !threadID.MatchString(thread) || t.Thread != thread || t.socket == "" {
+		return Target{}, errSelect
+	}
+	c, err := dial(ctx, t.socket)
+	if err != nil {
+		return Target{}, errSelect
+	}
+	defer c.conn.CloseNow()
+	if !c.matches(t) {
+		return Target{}, errSelect
+	}
+	return t, nil
+}
+
 func (r Local) resolve(ctx context.Context, name, identity, pinned string) (Target, error) {
 	if !sshx.ValidSessionName(name) || !sshx.ValidSessionIdentity(identity) {
 		return Target{}, errors.New("原 tmux 会话不可用")

@@ -94,7 +94,7 @@ func (s *Server) handleHandoff(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusForbidden, "交付凭证无效，请使用该任务当前提供的命令")
 		return
 	}
-	if _, err := s.cfg.Relay.Resolve(ctx, task.Lead.Name, task.Lead.Identity); err != nil {
+	if _, err := s.cfg.Relay.ResolveBound(ctx, task.Lead.Name, task.Lead.Identity, task.ChatThread); err != nil {
 		writeErr(w, http.StatusConflict, "请让原主做 Codex 接回任务绑定的终端")
 		return
 	}

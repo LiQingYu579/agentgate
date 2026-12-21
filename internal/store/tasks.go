@@ -26,6 +26,10 @@ CREATE TABLE IF NOT EXISTS task_launches (
 	model TEXT NOT NULL,
 	effort TEXT NOT NULL,
 	source_task INTEGER NOT NULL,
+	review_agent TEXT NOT NULL DEFAULT '',
+	review_model TEXT NOT NULL DEFAULT '',
+	review_effort TEXT NOT NULL DEFAULT '',
+
 	UNIQUE(user_id, request_key)
 );
 CREATE TABLE IF NOT EXISTS task_chat_sends (
@@ -108,6 +112,7 @@ func migrateTaskColumns(db *sql.DB) error {
 		"task_handoffs":   {"queued_at", "started_at", "finished_at"},
 		"task_reviews":    {"started_at", "finished_at"},
 		"task_deliveries": {"receipt_key"},
+		"task_launches":   {"review_agent", "review_model", "review_effort"},
 	} {
 		for _, column := range columns {
 			var exists bool
@@ -116,7 +121,7 @@ func migrateTaskColumns(db *sql.DB) error {
 			}
 			if !exists {
 				definition := " INTEGER NOT NULL DEFAULT 0"
-				if column == "receipt_key" {
+				if column == "receipt_key" || table == "task_launches" {
 					definition = " TEXT NOT NULL DEFAULT ''"
 				}
 				if _, err := tx.Exec("ALTER TABLE " + table + " ADD COLUMN " + column + definition); err != nil {
@@ -134,15 +139,20 @@ type TaskSession struct {
 }
 
 type Task struct {
-	ID         int64          `json:"id"`
-	Title      string         `json:"title"`
-	HostID     *int64         `json:"host_id"`
-	Lead       TaskSession    `json:"lead"`
-	Reviewer   TaskSession    `json:"reviewer"`
-	Latest     *TaskEvent     `json:"latest"`
-	Workspace  *TaskWorkspace `json:"-"`
-	ChatThread string         `json:"-"`
-	Chat       bool           `json:"chat,omitempty"`
+	ReviewAgent  string         `json:"review_agent,omitempty"`
+	ReviewModel  string         `json:"review_model,omitempty"`
+	ReviewEffort string         `json:"review_effort,omitempty"`
+	LeadModel    string         `json:"lead_model,omitempty"`
+	LeadEffort   string         `json:"lead_effort,omitempty"`
+	ID           int64          `json:"id"`
+	Title        string         `json:"title"`
+	HostID       *int64         `json:"host_id"`
+	Lead         TaskSession    `json:"lead"`
+	Reviewer     TaskSession    `json:"reviewer"`
+	Latest       *TaskEvent     `json:"latest"`
+	Workspace    *TaskWorkspace `json:"-"`
+	ChatThread   string         `json:"-"`
+	Chat         bool           `json:"chat,omitempty"`
 }
 
 type TaskWorkspace struct {
@@ -172,13 +182,15 @@ type TaskEvent struct {
 
 const taskColumns = `t.id, t.title, t.host_id, t.lead_name, t.lead_identity,
 	       t.reviewer_name, t.reviewer_identity, e.id, e.kind, e.revision, e.note, e.created_at, w.repo, w.base,
+	       COALESCE(l.model,''),COALESCE(l.effort,''),COALESCE(l.review_agent,''),COALESCE(l.review_model,''),COALESCE(l.review_effort,''),
 	       COALESCE((SELECT cd.thread FROM task_launches cl JOIN task_dispatches cd ON cd.task_id=cl.task_id
 	         WHERE cl.task_id=t.id AND cl.user_id=t.user_id AND cd.state='sent' AND cd.repo=w.repo), '')`
 
 const taskFrom = `
 	FROM tasks t
 	LEFT JOIN task_events e ON e.id = (SELECT id FROM task_events WHERE task_id = t.id ORDER BY id DESC LIMIT 1)
-	LEFT JOIN task_workspaces w ON w.task_id = t.id`
+	LEFT JOIN task_workspaces w ON w.task_id = t.id
+	LEFT JOIN task_launches l ON l.task_id=t.id AND l.user_id=t.user_id`
 const taskSelect = `SELECT ` + taskColumns + taskFrom + ` WHERE t.user_id = ?`
 
 func scanTask(row interface{ Scan(...any) error }, extra ...any) (Task, error) {
@@ -186,7 +198,7 @@ func scanTask(row interface{ Scan(...any) error }, extra ...any) (Task, error) {
 	var id, created sql.NullInt64
 	var kind, revision, note, repo, base sql.NullString
 	fields := []any{&task.ID, &task.Title, &task.HostID, &task.Lead.Name, &task.Lead.Identity,
-		&task.Reviewer.Name, &task.Reviewer.Identity, &id, &kind, &revision, &note, &created, &repo, &base, &task.ChatThread}
+		&task.Reviewer.Name, &task.Reviewer.Identity, &id, &kind, &revision, &note, &created, &repo, &base, &task.LeadModel, &task.LeadEffort, &task.ReviewAgent, &task.ReviewModel, &task.ReviewEffort, &task.ChatThread}
 	err := row.Scan(append(fields, extra...)...)
 	if errors.Is(err, sql.ErrNoRows) {
 		return Task{}, ErrNotFound
@@ -235,8 +247,8 @@ func (s *Store) CreateTaskWithLaunch(ctx context.Context, owner, hostID int64, t
 		}
 	}
 	if launch != nil {
-		if _, err := tx.ExecContext(ctx, `INSERT INTO task_launches(task_id,user_id,request_key,model,effort,source_task)
-			VALUES (?,?,?,?,?,?)`, id, owner, launch.Key, launch.Model, launch.Effort, launch.Source); err != nil {
+		if _, err := tx.ExecContext(ctx, `INSERT INTO task_launches(task_id,user_id,request_key,model,effort,source_task,review_agent,review_model,review_effort)
+			VALUES (?,?,?,?,?,?,?,?,?)`, id, owner, launch.Key, launch.Model, launch.Effort, launch.Source, launch.ReviewAgent, launch.ReviewModel, launch.ReviewEffort); err != nil {
 			return 0, err
 		}
 	}
@@ -348,6 +360,9 @@ func appendTaskEvent(ctx context.Context, tx *sql.Tx, owner, id, after int64, ev
 	}
 	switch event.Kind {
 	case "submit":
+		if task.ReviewAgent == "manual" && reviewRepo != "" {
+			return TaskEvent{}, ErrTaskConflict
+		}
 		if (previous.Kind != "" && previous.Kind != "changes_requested") || event.Revision == previous.Revision {
 			return TaskEvent{}, ErrTaskConflict
 		}

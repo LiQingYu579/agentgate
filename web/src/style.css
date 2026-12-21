@@ -590,6 +590,8 @@ button.danger {
 }
 .lead-check .task-actions { margin-top: 0.5rem; align-items: center; }
 .launch { padding: .75rem 0 1rem; border-bottom: 1px solid var(--line); }
+.task-agents { display: grid; gap: .4rem; margin: .75rem 0; font-size: .92rem; overflow-wrap: anywhere; }
+.task-agents strong { margin-right: .75rem; }
 .launch-options { display: grid; grid-template-columns: minmax(0, 2fr) minmax(0, 1fr); gap: .75rem; }
 .launch .task-field, .launch select { min-width: 0; max-width: 100%; }
 .launch .task-link { width: fit-content; }

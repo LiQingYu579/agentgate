@@ -115,7 +115,16 @@ func TestDeliverDistinguishesAcceptedRejectedAndMissingReceipt(t *testing.T) {
 			if other.onlyThread() != "" || !other.matches(bound) {
 				t.Fatal("ambiguous daemon must resolve only the pinned thread")
 			}
+			if got, err := verifyBound(ctx, bound, bound.Thread); err != nil || got != bound {
+				t.Fatal("bound handoff lost its original thread", err)
+			}
+			if _, err := verifyBound(ctx, bound, "22222222-2222-2222-2222-222222222222"); err == nil {
+				t.Fatal("accepted another dispatch")
+			}
 			bound.Thread = "22222222-2222-2222-2222-222222222222"
+			if _, err := verifyBound(ctx, bound, bound.Thread); err == nil {
+				t.Fatal("accepted unloaded dispatch")
+			}
 			if other.matches(bound) {
 				t.Fatal("matched absent thread")
 			}

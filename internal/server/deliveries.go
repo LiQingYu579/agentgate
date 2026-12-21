@@ -69,7 +69,7 @@ func (s *Server) handleFeedbackDelivery(w http.ResponseWriter, r *http.Request, 
 			s.writeTaskError(w, err)
 			return
 		}
-		target, err := s.cfg.Relay.Resolve(ctx, task.Lead.Name, task.Lead.Identity)
+		target, err := s.cfg.Relay.ResolveBound(ctx, task.Lead.Name, task.Lead.Identity, task.ChatThread)
 		if err != nil || target.Thread != thread {
 			writeErr(w, http.StatusConflict, "请在主做终端接回原对话再核对")
 			return
@@ -137,8 +137,16 @@ func (s *Server) deliver(ctx context.Context, job store.DeliveryJob) {
 			state, detail = "failed", err.Error()
 		}
 	}
+	var pinned string
+	if state == "pending" && !job.Dispatch {
+		task, err := s.store.GetTask(deadline, s.cfg.RelayOwner, job.TaskID)
+		if err != nil {
+			return
+		}
+		pinned = task.ChatThread
+	}
 	if state == "pending" {
-		target, err := s.cfg.Relay.Resolve(deadline, job.Lead.Name, job.Lead.Identity)
+		target, err := s.cfg.Relay.ResolveBound(deadline, job.Lead.Name, job.Lead.Identity, pinned)
 		if err == nil && target.Thread == job.Thread {
 			var items []store.TaskReviewItem
 			if !job.Dispatch {
@@ -149,7 +157,7 @@ func (s *Server) deliver(ctx context.Context, job store.DeliveryJob) {
 				}
 			}
 			state, detail, turn = s.cfg.Relay.Deliver(deadline, target, s.deliveryPrompt(job, dir, items), dir, func() bool {
-				current, err := s.cfg.Relay.Resolve(deadline, job.Lead.Name, job.Lead.Identity)
+				current, err := s.cfg.Relay.ResolveBound(deadline, job.Lead.Name, job.Lead.Identity, pinned)
 				if err != nil || current != target {
 					return false
 				}
@@ -176,7 +184,7 @@ func (s *Server) deliver(ctx context.Context, job store.DeliveryJob) {
 
 func (s *Server) deliveryPrompt(job store.DeliveryJob, dir string, items []store.TaskReviewItem) string {
 	if job.Dispatch {
-		return fmt.Sprintf("AgentGate 主做任务 %d「%s」。\n工作仓库 %s。请在此仓库完成下面的要求。\n\n任务要求\n%s\n\n完成代码改动、自测并创建本地 Git 提交后，运行以下交付命令。AgentGate 将检查这个提交并交给独立评审。\n%s",
+		return fmt.Sprintf("AgentGate 主做任务 %d「%s」。\n工作仓库 %s。请在此仓库完成下面的要求。\n\n任务要求\n%s\n\n完成代码改动、自测并创建本地 Git 提交后，运行以下交付命令。AgentGate 将检查这个提交，再按任务设置交给评审。\n%s",
 			job.TaskID, job.Title, dir, job.Note, s.handoffCommand(job.TaskID, 0, job.Lead.Identity, job.Workspace))
 	}
 	repo := ""

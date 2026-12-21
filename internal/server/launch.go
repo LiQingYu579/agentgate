@@ -51,7 +51,7 @@ func (s *Server) handleLeadOptions(w http.ResponseWriter, r *http.Request, u *st
 		return
 	}
 	models, _ := s.cfg.Reviewer.Models(ctx)
-	writeJSON(w, 200, map[string]any{"project": filepath.Base(repo), "models": models, "history": history})
+	writeJSON(w, 200, map[string]any{"project": filepath.Base(repo), "claude_review": review.ClaudeAvailable(), "models": models, "history": history})
 }
 
 func validModel(models []review.Model, l store.Launch) bool {
@@ -61,6 +61,20 @@ func validModel(models []review.Model, l store.Launch) bool {
 		}
 	}
 	return false
+}
+
+func validReviewer(models []review.Model, l store.Launch, claude bool) bool {
+	switch l.ReviewAgent {
+	case "", "codex":
+		if l.ReviewModel == "" && l.ReviewEffort == "" {
+			return true
+		}
+		return validModel(models, store.Launch{Model: l.ReviewModel, Effort: l.ReviewEffort})
+	case "manual", "claude":
+		return (l.ReviewAgent == "manual" || claude) && l.ReviewModel == "" && l.ReviewEffort == ""
+	default:
+		return false
+	}
 }
 
 func (s *Server) handleLaunch(w http.ResponseWriter, r *http.Request, u *store.User) {
@@ -121,6 +135,10 @@ func (s *Server) handleLaunch(w http.ResponseWriter, r *http.Request, u *store.U
 	models, err := runner.Models(ctx)
 	if err != nil || !validModel(models, req.Launch) {
 		writeErr(w, 409, "无法确认模型和推理强度，请重新读取可用选项")
+		return
+	}
+	if !validReviewer(models, req.Launch, review.ClaudeAvailable()) {
+		writeErr(w, 409, "评审工具、模型或推理强度不可用，请重新读取选项或选择人工评审")
 		return
 	}
 	client, err := s.connectHost(ctx, u, host)

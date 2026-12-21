@@ -208,8 +208,12 @@ func (s *Store) FinishHandoff(ctx context.Context, owner, host int64, repo strin
 			for _, cmd := range commands {
 				fmt.Fprintf(&note, "%d · %s\n", cmd.ExitCode, cmd.Command)
 			}
+			reviewRepo := repo
+			if task.ReviewAgent == "manual" {
+				reviewRepo = ""
+			}
 			event, err := appendTaskEvent(ctx, tx, owner, job.TaskID, job.After,
-				TaskEvent{Kind: "submit", Revision: job.Revision, Note: strings.TrimSpace(note.String()), Responses: responses}, repo, "")
+				TaskEvent{Kind: "submit", Revision: job.Revision, Note: strings.TrimSpace(note.String()), Responses: responses}, reviewRepo, "")
 			switch {
 			case errors.Is(err, ErrTaskConflict):
 				state, failure = "failed", "交接状态正在变化，请核对任务页后重新交付。"

@@ -40,7 +40,7 @@ func (s *Server) RunReviews(ctx context.Context) {
 			if contextNotes.Len() > 0 {
 				job.Note += "\n\n请结合以下待复审意见独立核对本次交付：" + contextNotes.String()
 			}
-			result := runner.Run(deadline, job)
+			result := runner.RunSelected(deadline, job)
 			cancel()
 			saveCtx, saveCancel := context.WithTimeout(context.Background(), 5*time.Second)
 			if err := s.store.FinishReview(saveCtx, job.SubmissionID, result); err != nil {

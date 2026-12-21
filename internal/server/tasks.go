@@ -167,7 +167,7 @@ func (s *Server) handleGetTask(w http.ResponseWriter, r *http.Request, u *store.
 		}
 	}
 	reviewRepo := ""
-	if s.cfg.Reviewer != nil && s.cfg.ReviewOwner == u.ID {
+	if task.ReviewAgent != "manual" && s.cfg.Reviewer != nil && s.cfg.ReviewOwner == u.ID {
 		reviewRepo = filepath.Base(s.cfg.Reviewer.Repo)
 	}
 	writeJSON(w, http.StatusOK, struct {
@@ -316,6 +316,10 @@ func (s *Server) handleTaskEvent(w http.ResponseWriter, r *http.Request, u *stor
 		task, err := s.store.GetTask(r.Context(), u.ID, id)
 		if err != nil {
 			s.writeTaskError(w, err)
+			return
+		}
+		if req.Automatic && task.ReviewAgent == "manual" {
+			writeErr(w, 409, "本任务选择了人工评审")
 			return
 		}
 		if task.Workspace != nil {

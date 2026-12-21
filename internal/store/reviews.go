@@ -29,12 +29,13 @@ func decodeReview(state, result, commands, message string) (TaskReview, error) {
 }
 
 type ReviewJob struct {
-	TaskID       int64
-	SubmissionID int64
-	Revision     string
-	Title        string
-	Note         string
-	Base         string
+	ReviewAgent, ReviewModel, ReviewEffort string
+	TaskID                                 int64
+	SubmissionID                           int64
+	Revision                               string
+	Title                                  string
+	Note                                   string
+	Base                                   string
 }
 
 // ResetInterruptedReviews preserves which submissions were interrupted. It does
@@ -57,7 +58,10 @@ func (s *Store) ClaimReview(ctx context.Context, owner int64, repo string) (Revi
 		(SELECT t.title FROM tasks t JOIN task_events e ON e.task_id = t.id WHERE e.id = submission_id),
 		(SELECT note FROM task_events WHERE id = submission_id),
 		COALESCE((SELECT w.base FROM task_workspaces w JOIN task_events e ON e.task_id = w.task_id
-			WHERE e.id = submission_id), '')`, time.Now().Unix(), owner, repo).Scan(&job.SubmissionID, &job.TaskID, &job.Revision, &job.Title, &job.Note, &job.Base)
+			WHERE e.id = submission_id), ''),
+		COALESCE((SELECT l.review_agent FROM task_launches l JOIN task_events e ON e.task_id=l.task_id WHERE e.id=submission_id),''),
+		COALESCE((SELECT l.review_model FROM task_launches l JOIN task_events e ON e.task_id=l.task_id WHERE e.id=submission_id),''),
+		COALESCE((SELECT l.review_effort FROM task_launches l JOIN task_events e ON e.task_id=l.task_id WHERE e.id=submission_id),'')`, time.Now().Unix(), owner, repo).Scan(&job.SubmissionID, &job.TaskID, &job.Revision, &job.Title, &job.Note, &job.Base, &job.ReviewAgent, &job.ReviewModel, &job.ReviewEffort)
 	if errors.Is(err, sql.ErrNoRows) {
 		return ReviewJob{}, ErrNotFound
 	}

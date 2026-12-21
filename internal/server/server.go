@@ -35,6 +35,19 @@ const (
 	csrfHeader = "X-Agentgate"
 )
 
+// LeadAgent keeps session identity and delivery receipts in the same adapter.
+type LeadAgent interface {
+	Launch(context.Context, string, string, string, string, string, string) (string, error)
+	Activate(context.Context, string, string) error
+	Resolve(context.Context, string, string) (relay.Target, error)
+	ResolveBound(context.Context, string, string, string) (relay.Target, error)
+	ResolveChat(context.Context, string, string, string) (relay.Target, error)
+	Chat(context.Context, relay.Target, string, bool) (relay.ChatPage, error)
+	Inspect(context.Context, string, string, int64, int64, string) relay.LeadStatus
+	Deliver(context.Context, relay.Target, string, string, func() bool) (string, string, string)
+	FindReceipt(context.Context, relay.Target, string) (string, error)
+}
+
 type Config struct {
 	Store *store.Store
 	Vault *vault.Vault
@@ -49,7 +62,7 @@ type Config struct {
 	Version       string
 	Reviewer      *review.Runner
 	ReviewOwner   int64
-	Relay         *relay.Local
+	Relay         LeadAgent
 	RelayOwner    int64
 	RelayHost     int64
 	HandoffPlan   *review.CheckPlan

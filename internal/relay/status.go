@@ -39,7 +39,11 @@ func resumeCommand(thread string) string {
 // Inspect never starts a turn. A different task's thread is a suggestion only
 // and is never used to identify a running Codex or change a delivery target.
 func (r Local) Inspect(ctx context.Context, name, identity string, task, source int64, thread string) LeadStatus {
-	target, err := r.Resolve(ctx, name, identity)
+	pinned := ""
+	if task == source && managedName.MatchString(name) {
+		pinned = thread
+	}
+	target, err := r.ResolveBound(ctx, name, identity, pinned)
 	if errors.Is(err, errShell) {
 		status := LeadStatus{State: "shell", Detail: "请先在主做终端启动 Codex，再用完整对话 ID 接回。"}
 		if cmd := resumeCommand(thread); cmd != "" && source > 0 {

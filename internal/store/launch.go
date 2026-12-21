@@ -7,6 +7,10 @@ import (
 )
 
 type Launch struct {
+	ReviewAgent  string `json:"review_agent,omitempty"`
+	ReviewModel  string `json:"review_model,omitempty"`
+	ReviewEffort string `json:"review_effort,omitempty"`
+
 	Key    string `json:"key"`
 	Model  string `json:"model"`
 	Effort string `json:"effort"`
@@ -44,8 +48,8 @@ func (s *Store) LeadHistory(ctx context.Context, owner, host int64, repo string)
 func (s *Store) FindLaunch(ctx context.Context, owner int64, key string) (Task, Launch, error) {
 	var l Launch
 	var id int64
-	err := s.db.QueryRowContext(ctx, `SELECT task_id,request_key,model,effort,source_task
-		FROM task_launches WHERE user_id=? AND request_key=?`, owner, key).Scan(&id, &l.Key, &l.Model, &l.Effort, &l.Source)
+	err := s.db.QueryRowContext(ctx, `SELECT task_id,request_key,model,effort,source_task,review_agent,review_model,review_effort
+		FROM task_launches WHERE user_id=? AND request_key=?`, owner, key).Scan(&id, &l.Key, &l.Model, &l.Effort, &l.Source, &l.ReviewAgent, &l.ReviewModel, &l.ReviewEffort)
 	if errors.Is(err, sql.ErrNoRows) {
 		return Task{}, l, ErrNotFound
 	}
@@ -58,10 +62,10 @@ func (s *Store) FindLaunch(ctx context.Context, owner int64, key string) (Task, 
 
 func (s *Store) PendingLaunch(ctx context.Context, owner, id int64) (*Launch, error) {
 	var l Launch
-	err := s.db.QueryRowContext(ctx, `SELECT request_key,model,effort,source_task
+	err := s.db.QueryRowContext(ctx, `SELECT request_key,model,effort,source_task,review_agent,review_model,review_effort
 		FROM task_launches l JOIN tasks t ON t.id=l.task_id
 		WHERE t.user_id=? AND l.user_id=t.user_id AND t.id=? AND t.lead_identity=''`, owner, id).
-		Scan(&l.Key, &l.Model, &l.Effort, &l.Source)
+		Scan(&l.Key, &l.Model, &l.Effort, &l.Source, &l.ReviewAgent, &l.ReviewModel, &l.ReviewEffort)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, nil
 	}

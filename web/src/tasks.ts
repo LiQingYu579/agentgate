@@ -242,7 +242,18 @@ function newTaskForm(hosts: Host[], guard: Guard, go: (hash: string) => void) {
   manual.addEventListener('toggle', () => {
     if (manual.open && !loading) void listSessions()
   })
-  return h('div', {}, launchForm(automatic, guard, go), manual)
+  const launch = launchForm(automatic, guard, go)
+  const mode = h('select', {},
+    h('option', { value: 'codex' }, 'Codex · 新开独立主做'),
+    h('option', { value: 'terminal' }, '其他 CLI 或已有终端 · 手动绑定'))
+  const hint = h('p', { class: 'hint', hidden: true }, '请先在主机终端打开对应工具。其他 CLI 需手动交接，任务聊天和自动派工仅支持 Codex。')
+  manual.hidden = true
+  mode.addEventListener('change', () => {
+    launch.hidden = mode.value === 'terminal'
+    manual.hidden = hint.hidden = !launch.hidden
+    manual.open = launch.hidden
+  })
+  return h('div', {}, field('主做工具', mode), launch, hint, manual)
 }
 
 function roleCard(task: Task, role: TaskRole, text: string) {
@@ -297,7 +308,7 @@ function handoffForm(task: TaskDetail, guard: Guard, refresh: () => Promise<void
     reviewing ? h('p', { class: 'hint' }, '本次操作针对 ', h('code', { class: 'mono' }, task.latest!.revision))
       : field('完整 Git 提交号', rev),
     reviewing ? drafts : null, field(reviewing ? '补充评审意见' : '改动与验证说明', note), err,
-    !reviewing && task.review_repo ? h('p', { class: 'hint' }, `自动评审仓库 ${task.review_repo} · Codex 将检查指定提交`) : null,
+    !reviewing && task.review_repo ? h('p', { class: 'hint' }, `自动评审仓库 ${task.review_repo} · ${task.review_agent === 'claude' ? 'Claude Code' : 'Codex'} 将检查指定提交`) : null,
     h('div', { class: 'task-actions' }, ...buttons))
   form.addEventListener('submit', async (event) => {
     event.preventDefault()
@@ -605,6 +616,16 @@ function timing(label: string, from?: number, to?: number, running = false) {
     label, ' ', h('span', { class: 'task-timing-value' }, value))
 }
 
+function roleSummary(task: Task) {
+  if (!task.lead_model) return null
+  const review = task.review_agent === 'manual' ? '人工评审'
+    : task.review_agent === 'claude' ? 'Claude Code · 仅看差异'
+    : task.review_model ? `Codex · ${task.review_model} · ${task.review_effort}` : 'Codex · 网关默认'
+  return h('div', { class: 'task-agents' },
+    h('div', {}, h('strong', {}, '主做启动'), `Codex · ${task.lead_model} · ${task.lead_effort}`),
+    h('div', {}, h('strong', {}, '评审方式'), review))
+}
+
 function taskProgress(task: TaskDetail, attempt?: TaskHandoff, submission?: TaskEvent) {
   const { latest } = task
   const dispatch = task.dispatches?.[0]
@@ -724,7 +745,7 @@ export function taskDetailView(id: number, guard: Guard) {
       const opened = new Set(Array.from(root.querySelectorAll<HTMLDetailsElement>('details[open]'), (node) => node.dataset.disclosure))
       const sections = [header, stale,
         h('section', { class: 'card task-current', 'aria-label': '任务进度' },
-          taskProgress(task, attempt, submission),
+          taskProgress(task, attempt, submission), roleSummary(task),
           task.chat ? h('a', { class: 'chat-open', href: `#/tasks/${task.id}/chat` }, '主做聊天') : null,
           task.can_relay && (latest?.kind === 'changes_requested' || (!latest && dispatch && dispatch.state !== 'failed'))
             ? leadCheck(task, guard) : null,

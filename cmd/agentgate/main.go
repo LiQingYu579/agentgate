@@ -113,7 +113,7 @@ func run() error {
 			return fmt.Errorf("配置自动评审: %w", err)
 		}
 	}
-	var sender *relay.Local
+	var sender server.LeadAgent
 	var relayHost, relayOwner int64
 	if socket := os.Getenv("AG_RELAY_TMUX_SOCKET"); socket != "" {
 		relayHost, _ = strconv.ParseInt(os.Getenv("AG_RELAY_HOST_ID"), 10, 64)

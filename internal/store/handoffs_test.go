@@ -16,10 +16,14 @@ func TestOpenPreservesLegacyReviewResults(t *testing.T) {
 		t.Fatal(err)
 	}
 	_, err = old.Exec(schema + taskSchema + `
-		INSERT INTO users VALUES (1, 'owner', 'hash', 1);
+		ALTER TABLE task_launches DROP COLUMN review_agent;
+        ALTER TABLE task_launches DROP COLUMN review_model;
+        ALTER TABLE task_launches DROP COLUMN review_effort;
+        INSERT INTO users VALUES (1, 'owner', 'hash', 1);
 		INSERT INTO tasks(id, user_id, title, lead_name, lead_identity, reviewer_name, reviewer_identity)
 			VALUES (1, 1, 'legacy', 'main', '1', 'review', '2');
-		INSERT INTO task_events VALUES (1, 1, 'submit', 'legacy revision', '', 10);
+		INSERT INTO task_launches(task_id,user_id,request_key,model,effort,source_task) VALUES (1,1,'old','first','low',0);
+        INSERT INTO task_events VALUES (1, 1, 'submit', 'legacy revision', '', 10);
 		INSERT INTO task_reviews(submission_id, repo, state, result) VALUES (1, '/repo', 'completed', 'legacy report');
 		INSERT INTO task_events VALUES (2, 1, 'changes_requested', 'legacy revision', 'comment', 11);
 		INSERT INTO task_deliveries(event_id, thread, state, turn) VALUES (2, 'original', 'sent', 'old-turn');
@@ -33,6 +37,10 @@ func TestOpenPreservesLegacyReviewResults(t *testing.T) {
 		s, err := Open(path)
 		if err != nil {
 			t.Fatal(err)
+		}
+		task, launch, err := s.FindLaunch(context.Background(), 1, "old")
+		if err != nil || task.LeadModel != "first" || launch.ReviewAgent != "" || launch.ReviewModel != "" || launch.ReviewEffort != "" {
+			t.Fatal(task, launch, err)
 		}
 		events, historyErr := s.TaskHistory(context.Background(), 1, 1)
 		jobs, handoffErr := s.TaskHandoffs(context.Background(), 1, 1)

@@ -53,7 +53,7 @@ func (r *Runner) WorktreeHead(ctx context.Context, dir, branch, base string) (st
 		return "", errors.New("任务工作目录尚未准备好")
 	}
 	top, err := git(ctx, dir, "rev-parse", "--show-toplevel")
-	if err != nil || strings.TrimSpace(string(top)) != dir {
+	if err != nil || filepath.FromSlash(strings.TrimSpace(string(top))) != dir {
 		return "", errors.New("任务工作目录与 Git 记录不一致")
 	}
 	common, err := git(ctx, dir, "rev-parse", "--path-format=absolute", "--git-common-dir")

@@ -34,7 +34,7 @@ func New(repo, codex string) (*Runner, error) {
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 	top, err := git(ctx, resolved, "rev-parse", "--show-toplevel")
-	if err != nil || strings.TrimSpace(string(top)) != resolved {
+	if err != nil || filepath.FromSlash(strings.TrimSpace(string(top))) != resolved {
 		return nil, errors.New("AG_REVIEW_REPO 必须指向 Git 工作目录的根")
 	}
 	binary, err := exec.LookPath(codex)
@@ -115,10 +115,17 @@ func (r *Runner) Run(ctx context.Context, job store.ReviewJob) store.TaskReview 
 	}
 	answer := filepath.Join(root, "answer.txt")
 	path := os.Getenv("PATH")
-	cmd := exec.CommandContext(ctx, r.Codex, "-a", "never", "exec", "--ephemeral", "--ignore-rules",
+	args := []string{"-a", "never", "exec", "--ephemeral", "--ignore-rules",
 		"--sandbox", "read-only", "--color", "never", "--json", "-o", answer,
 		"-c", "shell_environment_policy.inherit=none",
-		"-c", "shell_environment_policy.set.PATH="+strconv.Quote(path), "-")
+		"-c", "shell_environment_policy.set.PATH=" + strconv.Quote(path)}
+	if job.ReviewModel != "" || job.ReviewEffort != "" {
+		if !optionName.MatchString(job.ReviewModel) || !optionName.MatchString(job.ReviewEffort) {
+			return failed("评审模型参数不完整，请手动评审。")
+		}
+		args = append(args, "-m", job.ReviewModel, "-c", "model_reasoning_effort="+strconv.Quote(job.ReviewEffort))
+	}
+	cmd := exec.CommandContext(ctx, r.Codex, append(args, "-")...)
 	cmd.Dir = checkout
 	cmd.Env = reviewEnvironment()
 	configureCancellation(cmd)

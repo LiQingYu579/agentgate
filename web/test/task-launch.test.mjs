@@ -33,9 +33,9 @@ async function formFor(launch) {
   await new Promise(resolve => setImmediate(resolve))
   const byTag = tag => elements.filter(e => e.tag === tag)
   const [title, search] = byTag('input')
-  const [model, effort, source] = byTag('select')
+  const [model, effort, source, reviewer, reviewModel, reviewEffort] = byTag('select')
   title.value = ' 新任务 '
-  return { model, effort, search, source, routes, submit: () => byTag('form')[0].onsubmit({ preventDefault() {} }) }
+  return { reviewer, reviewModel, reviewEffort, model, effort, search, source, routes, submit: () => byTag('form')[0].onsubmit({ preventDefault() {} }) }
 }
 
 test('历史搜索需显式选择来源，切换模型刷新推理强度', async () => {
@@ -68,4 +68,23 @@ test('重复点击只提交一次，丢失响应时重试沿用请求编号，�
   await ui.submit()
   assert.notEqual(keys[1], keys[2])
   assert.equal(ui.routes.length, 0)
+})
+
+test('评审选项与主做分开，改成人工时清除模型并换请求编号', async () => {
+  const calls = []
+  const ui = await formFor(async (_, data) => { calls.push(data); throw new Error('offline') })
+  assert.equal(ui.reviewer.children.find(n => n.value === 'claude').disabled, true)
+  ui.reviewModel.value = 'second'
+  ui.reviewModel.onchange()
+  await ui.submit()
+  assert.equal(calls[0].model, 'first')
+  assert.equal(calls[0].review_model, 'second')
+  assert.equal(calls[0].review_effort, 'high')
+  ui.reviewer.value = 'manual'
+  ui.reviewer.onchange()
+  await ui.submit()
+  assert.equal(calls[1].review_agent, 'manual')
+  assert.equal(calls[1].review_model, undefined)
+  assert.equal(calls[1].review_effort, undefined)
+  assert.notEqual(calls[0].key, calls[1].key)
 })

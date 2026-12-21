@@ -28,6 +28,7 @@ export interface TmuxSession {
 
 export type TaskRole = 'lead' | 'reviewer'
 export interface LeadOptions {
+  claude_review?: boolean
   project: string
   models: { model: string; isDefault: boolean; defaultReasoningEffort: string; efforts: string[] }[] | null
   history: { id: number; title: string }[]
@@ -80,7 +81,15 @@ export interface TaskEvent {
   review?: TaskReview
 }
 
-export interface Task {
+interface ReviewChoice {
+  review_agent?: 'codex' | 'manual' | 'claude'
+  review_model?: string
+  review_effort?: string
+}
+
+export interface Task extends ReviewChoice {
+  lead_model?: string
+  lead_effort?: string
   chat?: boolean
   id: number
   title: string
@@ -115,7 +124,7 @@ export interface TaskDetail extends Task {
   handoff_command?: string
   handoffs?: TaskHandoff[]
   can_dispatch?: boolean
-  pending_launch?: { key: string; model: string; effort: string; source: number }
+  pending_launch?: ReviewChoice & { key: string; model: string; effort: string; source: number }
   dispatches?: TaskDispatch[]
   worktree?: TaskWorktree
   review_items?: ReviewItem[]
@@ -229,7 +238,7 @@ export const api = {
     request<{resolved: boolean}>('POST', `/api/tasks/${task}/review-items/${item}`, { submission_id: submission, resolved }),
   leadStatus: (id: number) => request<LeadStatus>('GET', `/api/tasks/${id}/lead-status`),
   leadOptions: (id: number) => request<LeadOptions>('GET', `/api/hosts/${id}/lead-options`),
-  launch: (id: number, data: { title: string; key: string; model: string; effort: string; source: number }) =>
+  launch: (id: number, data: ReviewChoice & { title: string; key: string; model: string; effort: string; source: number }) =>
     request<{ id: number }>('POST', `/api/hosts/${id}/launch`, data),
   dispatchTask: (id: number, note: string, thread: string) => request<{ id: number }>('POST', `/api/tasks/${id}/dispatch`, { note, thread }),
   feedbackDelivery: (id: number, event: number, key: string, action: 'retry' | 'check') =>

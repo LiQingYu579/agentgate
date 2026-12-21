@@ -17,7 +17,7 @@ func TestTaskLaunchReservationAndHistoryScope(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	l := Launch{Key: "request", Model: "test", Effort: "low"}
+	l := Launch{Key: "request", Model: "test", Effort: "low", ReviewAgent: "codex", ReviewModel: "second", ReviewEffort: "high"}
 	lead := TaskSession{Name: "lead"}
 	create := func() (int64, error) {
 		return s.CreateTaskWithLaunch(ctx, u, host, "launch", lead, TaskSession{}, &TaskWorkspace{Repo: "/project", Base: "base"}, &l)
@@ -52,7 +52,7 @@ func TestTaskLaunchReservationAndHistoryScope(t *testing.T) {
 	if p, err := s.PendingLaunch(ctx, u, id); err != nil || p != nil {
 		t.Fatal(p, err)
 	}
-	if err != nil || task.Lead != lead || saved != l {
+	if err != nil || task.Lead != lead || saved != l || task.ReviewModel != l.ReviewModel || task.LeadModel != l.Model {
 		t.Fatal(task, saved, err)
 	}
 	_, err = s.QueueDispatch(ctx, u, host, id, "conversation", "/project", "hello")

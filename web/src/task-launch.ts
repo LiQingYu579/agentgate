@@ -16,7 +16,7 @@ export function launchForm(host: Host, guard: Guard, go: (hash: string) => void)
       mount(root, h('p', { class: 'error' }, String(error)), h('button', { type: 'button', onclick: load }, '重试'))
     }
   }
-  function render({ project, models, history }: LeadOptions) {
+  function render({ project, models, history, claude_review }: LeadOptions) {
     const model = h('select', { required: true }, ...(models ?? []).map(m =>
       h('option', { value: m.model, selected: m.isDefault }, m.model)))
     const effort = h('select', { required: true })
@@ -28,6 +28,33 @@ export function launchForm(host: Host, guard: Guard, go: (hash: string) => void)
     sync()
     const search = h('input', { type: 'search', placeholder: '按任务名或编号查找' })
     const source = h('select', {})
+    const reviewer = h('select', {},
+      h('option', { value: 'codex' }, 'Codex · 独立评审'),
+      h('option', { value: 'manual' }, '人工评审'),
+      h('option', { value: 'claude', disabled: !claude_review }, claude_review ? 'Claude Code · 仅看差异' : 'Claude Code · 未配置'))
+    const reviewModel = h('select', {}, h('option', { value: '' }, '使用网关默认模型'),
+      ...(models ?? []).map(m => h('option', { value: m.model }, m.model)))
+    const reviewEffort = h('select', {})
+    const reviewOptions = h('div', { class: 'launch-options' },
+      field('评审模型', reviewModel), field('评审推理强度', reviewEffort))
+    const reviewHint = h('p', { class: 'hint' })
+    const syncReview = () => {
+      const item = models?.find(m => m.model === reviewModel.value)
+      mount(reviewEffort, ...(item ? item.efforts.map(value =>
+        h('option', { value, selected: value === item.defaultReasoningEffort }, value))
+        : [h('option', { value: '' }, '网关默认')]))
+      updateReviewer()
+    }
+    function updateReviewer() {
+      reviewOptions.hidden = reviewer.value !== 'codex'
+      reviewEffort.disabled = reviewOptions.hidden || !reviewModel.value
+      reviewHint.textContent = reviewer.value === 'manual' ? '自测通过后等你查看改动并决定，无需调用评审模型。'
+        : reviewer.value === 'claude' ? '将任务名称、交付说明、复审意见和代码差异发送给 Anthropic。仅看差异，不运行测试。'
+        : '自测通过后由独立 Codex 检查提交。评审模型可与主做不同，返工沿用本次选择。'
+    }
+    reviewer.addEventListener('change', updateReviewer)
+    reviewModel.addEventListener('change', syncReview)
+    syncReview()
     const original = h('a', { class: 'task-link', hidden: true }, '打开原任务')
     const hint = h('p', { class: 'hint' })
     const submit = h('button', { type: 'submit' })
@@ -35,7 +62,7 @@ export function launchForm(host: Host, guard: Guard, go: (hash: string) => void)
       original.hidden = !Number(source.value)
       original.href = `#/tasks/${Number(source.value)}`
       submit.textContent = original.hidden ? '新开独立主做' : '沿用对话新建任务'
-      hint.textContent = original.hidden ? '创建后填写需求。主做在独立目录工作，交付后由后台评审。'
+      hint.textContent = original.hidden ? '创建后填写需求。主做在独立目录工作，交付后按下方设置评审。'
         : '复制这段对话的上下文。代码从当前项目版本开始，原任务的改动不会复制过来。'
     }
     const filter = () => {
@@ -57,6 +84,8 @@ export function launchForm(host: Host, guard: Guard, go: (hash: string) => void)
       ...(models?.length ? [field('任务名称', title),
         h('div', { class: 'launch-options' }, field('主做模型', model), field('推理强度', effort)),
         h('p', { class: 'hint' }, '选项来自本机 Codex。实际可用范围取决于账号权限。'),
+        field('评审方式', reviewer), reviewOptions, reviewHint,
+        !claude_review ? h('small', { class: 'hint' }, '这台网关尚未配置 Claude Code 评审程序或专用密钥。') : null,
         error, h('div', { class: 'task-actions' }, submit)] :
         [h('p', { class: 'error' }, '无法读取 Codex 模型，请检查登录或绑定已有终端。'),
           h('button', { type: 'button', class: 'secondary', onclick: load }, '重新读取')]))
@@ -64,12 +93,15 @@ export function launchForm(host: Host, guard: Guard, go: (hash: string) => void)
     form.addEventListener('submit', async event => {
       event.preventDefault()
       if (!models?.length || submit.disabled || !title.value.trim()) return
-      const data = { title: title.value.trim(), model: model.value, effort: effort.value, source: Number(source.value) }
+      const review = reviewer.value === 'manual' || reviewer.value === 'claude'
+        ? { review_agent: reviewer.value as 'manual' | 'claude' }
+        : reviewModel.value ? { review_agent: 'codex' as const, review_model: reviewModel.value, review_effort: reviewEffort.value } : {}
+      const data = { ...review, title: title.value.trim(), model: model.value, effort: effort.value, source: Number(source.value) }
       if (last !== JSON.stringify(data)) {
         key = Array.from(crypto.getRandomValues(new Uint8Array(16)), b => b.toString(16).padStart(2, '0')).join('')
         last = JSON.stringify(data)
       }
-      const inputs = [title, model, effort, search, source, submit]
+      const inputs = [title, model, effort, search, source, reviewer, reviewModel, reviewEffort, submit]
       inputs.forEach(input => { input.disabled = true })
       error.hidden = true
       submit.textContent = '正在准备独立工作目录…'
@@ -79,6 +111,7 @@ export function launchForm(host: Host, guard: Guard, go: (hash: string) => void)
       } catch (err) {
         inputs.forEach(input => { input.disabled = false })
         select()
+        updateReviewer()
         error.hidden = false
         error.textContent = err instanceof Error ? err.message : String(err)
       }
