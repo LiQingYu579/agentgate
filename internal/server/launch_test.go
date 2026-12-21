@@ -22,3 +22,17 @@ func TestReviewerSelection(t *testing.T) {
 		}
 	}
 }
+
+func TestReworkSelection(t *testing.T) {
+	for _, c := range []struct {
+		agent string
+		limit int
+		valid bool
+	}{
+		{"", 0, true}, {"", 1, true}, {"codex", 2, true}, {"codex", 3, false}, {"", -1, false}, {"manual", 1, false}, {"claude", 2, false},
+	} {
+		if validReviewer(nil, store.Launch{ReviewAgent: c.agent, ReworkLimit: c.limit}, true) != c.valid {
+			t.Error(c)
+		}
+	}
+}

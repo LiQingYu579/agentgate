@@ -99,5 +99,5 @@ func (c claudeDiff) Run(ctx context.Context, job store.ReviewJob) store.TaskRevi
 	if cmd.Run() != nil || json.Unmarshal(output.buf.Bytes(), &response) != nil || response.Type != "result" || response.Subtype != "success" || response.IsError == nil || *response.IsError || len(response.Result) > 63<<10 || strings.TrimSpace(response.Result) == "" {
 		return failed("Claude Code 未返回有效报告。")
 	}
-	return store.TaskReview{State: "completed", Result: "Claude Code 仅审查差异，未运行测试。\n\n" + strings.TrimSpace(response.Result)}
+	return store.TaskReview{State: "completed", Verdict: "unverified", Reason: "仅审查差异，未独立运行命令。", Result: "Claude Code 仅审查差异，未运行测试。\n\n" + strings.TrimSpace(response.Result)}
 }

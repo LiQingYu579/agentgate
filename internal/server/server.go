@@ -135,6 +135,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("GET /api/tasks/{id}/submissions/{submission}/diff", s.requireUser(s.handleSubmissionDiff))
 	mux.HandleFunc("POST /api/tasks/{id}/review-items/{item}", s.requireUser(s.handleReviewItemDecision))
 	mux.HandleFunc("POST /api/tasks/{id}/events", s.requireUser(s.handleTaskEvent))
+	mux.HandleFunc("POST /api/tasks/{id}/stop-rework", s.requireUser(s.handleStopRework))
 	mux.HandleFunc("POST /api/tasks/{id}/dispatch", s.requireUser(s.handleTaskDispatch))
 	mux.HandleFunc("GET /api/tasks/{id}/lead-status", s.requireUser(s.handleLeadStatus))
 	mux.HandleFunc("GET /api/tasks/{id}/chat", s.requireUser(s.handleChat))

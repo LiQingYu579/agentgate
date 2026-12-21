@@ -81,6 +81,15 @@ esac
 	if got := r.RunSelected(ctx, job); got.State != "failed" {
 		t.Fatal(got)
 	}
+	write(bin, `#!/bin/sh
+echo '{"type":"item.completed","item":{"type":"command_execution","command":"git status","exit_code":0}}'
+echo 'private diagnostic' >&2
+exit 17
+`)
+	job.ReviewAgent = "codex"
+	if got := r.RunSelected(ctx, job); got.State != "failed" || got.Verdict != "" || len(got.Commands) != 1 || !strings.Contains(got.Error, "17") || strings.Contains(got.Error, "private") {
+		t.Fatal(got)
+	}
 	job.ReviewAgent = "manual"
 	if got := r.RunSelected(ctx, job); got.State != "failed" {
 		t.Fatal(got)

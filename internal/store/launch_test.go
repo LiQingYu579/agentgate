@@ -17,7 +17,7 @@ func TestTaskLaunchReservationAndHistoryScope(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	l := Launch{Key: "request", Model: "test", Effort: "low", ReviewAgent: "codex", ReviewModel: "second", ReviewEffort: "high"}
+	l := Launch{ReworkLimit: 2, Key: "request", Model: "test", Effort: "low", ReviewAgent: "codex", ReviewModel: "second", ReviewEffort: "high"}
 	lead := TaskSession{Name: "lead"}
 	create := func() (int64, error) {
 		return s.CreateTaskWithLaunch(ctx, u, host, "launch", lead, TaskSession{}, &TaskWorkspace{Repo: "/project", Base: "base"}, &l)

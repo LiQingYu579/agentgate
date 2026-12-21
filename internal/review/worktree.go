@@ -77,3 +77,8 @@ func (r *Runner) WorktreeHead(ctx context.Context, dir, branch, base string) (st
 	}
 	return head, nil
 }
+
+func (r *Runner) CleanWorktree(ctx context.Context, dir string) bool {
+	out, err := git(ctx, dir, "status", "--porcelain", "--untracked-files=normal")
+	return err == nil && len(out) == 0
+}

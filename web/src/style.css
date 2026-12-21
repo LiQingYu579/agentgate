@@ -840,3 +840,16 @@ button.danger {
     display: none;
   }
 }
+
+.task-rework {
+  margin: 1rem 0;
+  padding: .8rem 1rem;
+  border-left: 4px solid var(--accent);
+  background: color-mix(in srgb, var(--accent) 6%, var(--card));
+  border-radius: .4rem;
+  overflow-wrap: anywhere;
+}
+.task-rework.changes, .task-rework.unverified { border-color: #bd7916; }
+.task-rework.pass { border-color: #238552; }
+.task-rework p { margin: 0 0 .45rem; line-height: 1.55; }
+.task-rework-actions { display: flex; align-items: center; gap: .6rem; flex-wrap: wrap; margin-bottom: .4rem; }

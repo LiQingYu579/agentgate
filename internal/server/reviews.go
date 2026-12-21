@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"net/http"
 	"strings"
 	"time"
 
@@ -40,10 +41,17 @@ func (s *Server) RunReviews(ctx context.Context) {
 			if contextNotes.Len() > 0 {
 				job.Note += "\n\n请结合以下待复审意见独立核对本次交付：" + contextNotes.String()
 			}
-			result := runner.RunSelected(deadline, job)
+			result := store.TaskReview{State: "failed", Error: "无法核对逐行意见，请手动评审。"}
+			if err == nil {
+				result = runner.RunSelected(deadline, job)
+			}
+			var host int64
+			if deadline.Err() == nil && s.cfg.Relay != nil && s.cfg.RelayOwner == s.cfg.ReviewOwner && s.cfg.HandoffPlan != nil {
+				host = s.cfg.RelayHost
+			}
 			cancel()
 			saveCtx, saveCancel := context.WithTimeout(context.Background(), 5*time.Second)
-			if err := s.store.FinishReview(saveCtx, job.SubmissionID, result); err != nil {
+			if err := s.store.CompleteReview(saveCtx, s.cfg.ReviewOwner, host, runner.Repo, job, result); err != nil {
 				s.log.Printf("无法保存评审 %d: %v", job.SubmissionID, err)
 			}
 			saveCancel()
@@ -58,4 +66,16 @@ func (s *Server) RunReviews(ctx context.Context) {
 		case <-tick.C:
 		}
 	}
+}
+
+func (s *Server) handleStopRework(w http.ResponseWriter, r *http.Request, u *store.User) {
+	id, ok := pathID(w, r)
+	if !ok {
+		return
+	}
+	if err := s.store.StopRework(r.Context(), u.ID, id); err != nil {
+		s.writeTaskError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]bool{"stopped": true})
 }

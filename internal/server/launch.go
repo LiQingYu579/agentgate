@@ -64,6 +64,9 @@ func validModel(models []review.Model, l store.Launch) bool {
 }
 
 func validReviewer(models []review.Model, l store.Launch, claude bool) bool {
+	if l.ReworkLimit < 0 || l.ReworkLimit > 2 || (l.ReworkLimit > 0 && l.ReviewAgent != "" && l.ReviewAgent != "codex") {
+		return false
+	}
 	switch l.ReviewAgent {
 	case "", "codex":
 		if l.ReviewModel == "" && l.ReviewEffort == "" {

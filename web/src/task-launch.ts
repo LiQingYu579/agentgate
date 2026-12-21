@@ -35,6 +35,12 @@ export function launchForm(host: Host, guard: Guard, go: (hash: string) => void)
     const reviewModel = h('select', {}, h('option', { value: '' }, '使用网关默认模型'),
       ...(models ?? []).map(m => h('option', { value: m.model }, m.model)))
     const reviewEffort = h('select', {})
+    const limit = h('select', {},
+      h('option', { value: '0' }, '关闭 · 由我决定'),
+      h('option', { value: '1' }, '最多 1 轮'),
+      h('option', { value: '2' }, '最多 2 轮'))
+    const reworkHint = h('p', { class: 'hint' })
+    limit.addEventListener('change', updateReviewer)
     const reviewOptions = h('div', { class: 'launch-options' },
       field('评审模型', reviewModel), field('评审推理强度', reviewEffort))
     const reviewHint = h('p', { class: 'hint' })
@@ -47,6 +53,10 @@ export function launchForm(host: Host, guard: Guard, go: (hash: string) => void)
     }
     function updateReviewer() {
       reviewOptions.hidden = reviewer.value !== 'codex'
+      if (reviewOptions.hidden) limit.value = '0'
+      reworkHint.hidden = !Number(limit.value)
+      reworkHint.textContent = '发现问题时，主做可自动改代码、提交并再次评审，会消耗模型额度。缺少检查记录时暂停，最终由你确认。'
+      limit.disabled = reviewOptions.hidden
       reviewEffort.disabled = reviewOptions.hidden || !reviewModel.value
       reviewHint.textContent = reviewer.value === 'manual' ? '自测通过后等你查看改动并决定，无需调用评审模型。'
         : reviewer.value === 'claude' ? '将任务名称、交付说明、复审意见和代码差异发送给 Anthropic。仅看差异，不运行测试。'
@@ -85,6 +95,7 @@ export function launchForm(host: Host, guard: Guard, go: (hash: string) => void)
         h('div', { class: 'launch-options' }, field('主做模型', model), field('推理强度', effort)),
         h('p', { class: 'hint' }, '选项来自本机 Codex。实际可用范围取决于账号权限。'),
         field('评审方式', reviewer), reviewOptions, reviewHint,
+        h('div', {}, field('自动返工', limit), reworkHint),
         !claude_review ? h('small', { class: 'hint' }, '这台网关尚未配置 Claude Code 评审程序或专用密钥。') : null,
         error, h('div', { class: 'task-actions' }, submit)] :
         [h('p', { class: 'error' }, '无法读取 Codex 模型，请检查登录或绑定已有终端。'),
@@ -96,12 +107,12 @@ export function launchForm(host: Host, guard: Guard, go: (hash: string) => void)
       const review = reviewer.value === 'manual' || reviewer.value === 'claude'
         ? { review_agent: reviewer.value as 'manual' | 'claude' }
         : reviewModel.value ? { review_agent: 'codex' as const, review_model: reviewModel.value, review_effort: reviewEffort.value } : {}
-      const data = { ...review, title: title.value.trim(), model: model.value, effort: effort.value, source: Number(source.value) }
+      const data = { ...review, ...(Number(limit.value) ? { rework_limit: Number(limit.value) } : {}), title: title.value.trim(), model: model.value, effort: effort.value, source: Number(source.value) }
       if (last !== JSON.stringify(data)) {
         key = Array.from(crypto.getRandomValues(new Uint8Array(16)), b => b.toString(16).padStart(2, '0')).join('')
         last = JSON.stringify(data)
       }
-      const inputs = [title, model, effort, search, source, reviewer, reviewModel, reviewEffort, submit]
+      const inputs = [title, model, effort, search, source, reviewer, reviewModel, reviewEffort, limit, submit]
       inputs.forEach(input => { input.disabled = true })
       error.hidden = true
       submit.textContent = '正在准备独立工作目录…'

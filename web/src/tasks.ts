@@ -26,9 +26,16 @@ function reviewPending(review?: TaskReview) {
   return review?.state === 'queued' || review?.state === 'running'
 }
 
+function reviewLabel(state: TaskReview['state'], verdict?: TaskReview['verdict']) {
+  if (state !== 'completed') return reviewText[state]
+  if (verdict === 'pass') return '评审建议通过 · 等你确认'
+  if (verdict === 'changes') return '评审建议修改 · 等你处理'
+  return '未验证 · 请人工复核'
+}
+
 function stage(task: Task): string {
   switch (task.latest?.kind) {
-    case 'submit': return task.latest.review ? reviewText[task.latest.review.state] : '等评审'
+    case 'submit': return task.latest.review ? reviewLabel(task.latest.review.state, task.latest.review.verdict) : '等评审'
     case 'changes_requested': return '等主做修改'
     case 'approved': return '评审通过'
     default: return '等主做提交'
@@ -66,7 +73,7 @@ function taskListStatus(task: WorkbenchTask): { group: typeof workbenchGroups[nu
     const review = task.review_state
     return {
       group: review === 'running' || review === 'queued' ? 'working' : 'action',
-      label: review ? reviewText[review] : '等手动评审',
+      label: review ? reviewLabel(review, task.review_verdict) : '等手动评审',
     }
   }
   if (task.handoff_state) {
@@ -400,6 +407,7 @@ function disclosure(title: string, key: string, ...children: (HTMLElement | null
 function reviewResult(review: TaskReview, id: number) {
   const title = review.state === 'completed' ? '自动评审报告' : reviewText[review.state]
   return h('section', { class: 'task-review' }, h('h3', {}, title),
+    review.return_event ? h('p', { class: 'hint' }, '本轮意见已自动发回，送达状态见交接记录。') : null,
     review.result ? formatReviewReport(review.result) : null,
     review.error ? h('p', { class: 'error' }, review.error) : null,
     commandResults(review.commands, '评审执行的命令及退出码', `review-${id}`))
@@ -616,6 +624,39 @@ function timing(label: string, from?: number, to?: number, running = false) {
     label, ' ', h('span', { class: 'task-timing-value' }, value))
 }
 
+function reworkPanel(task: TaskDetail, guard: Guard, refresh: () => Promise<void>) {
+  const limit = task.rework_limit ?? 0
+  const used = task.rework_used ?? 0
+  const current = task.latest
+  if (current?.kind === 'approved') return null
+  const review = current?.review
+  const automatic = current?.kind === 'changes_requested' &&
+    task.history.some(event => event.review?.return_event === current.id)
+  const completed = review?.state === 'completed'
+  if (!limit && !completed) return null
+  const error = errorLine()
+  const stop = h('button', { type: 'button', class: 'small secondary', onclick: async () => {
+    stop.disabled = true
+    try {
+      await guard(api.stopRework(task.id))
+      await refresh()
+    } catch (err) { showError(error, err) }
+    finally { stop.disabled = false }
+  } }, '关闭后续自动返工')
+  const paused = task.rework_stopped || used >= limit
+  const note = task.rework_stopped ? '已关闭后续自动返工'
+    : used >= limit ? '已达上限，不再自动发回'
+    : review?.verdict === 'changes' ? '本轮未自动发回，请核对意见和交付状态'
+    : '关闭后不再自动发回，已发起的轮次继续处理'
+  return h('section', { class: `task-rework ${completed ? review.verdict ?? 'unverified' : ''}` },
+    completed ? h('p', {}, review.reason || '旧报告没有可核对的结论，请查看报告和执行记录。') : null,
+    automatic ? h('p', {}, h('strong', {}, '本轮自动返工要求'), ' ', current.note) : null,
+    limit ? h('div', { class: 'task-rework-actions' },
+      h('strong', {}, `自动返工 ${used} / ${limit} 轮`),
+      !paused ? stop : null) : null,
+    limit ? h('small', { class: 'hint' }, note) : null, error)
+}
+
 function roleSummary(task: Task) {
   if (!task.lead_model) return null
   const review = task.review_agent === 'manual' ? '人工评审'
@@ -745,7 +786,7 @@ export function taskDetailView(id: number, guard: Guard) {
       const opened = new Set(Array.from(root.querySelectorAll<HTMLDetailsElement>('details[open]'), (node) => node.dataset.disclosure))
       const sections = [header, stale,
         h('section', { class: 'card task-current', 'aria-label': '任务进度' },
-          taskProgress(task, attempt, submission), roleSummary(task),
+          taskProgress(task, attempt, submission), reworkPanel(task, guard, refresh), roleSummary(task),
           task.chat ? h('a', { class: 'chat-open', href: `#/tasks/${task.id}/chat` }, '主做聊天') : null,
           task.can_relay && (latest?.kind === 'changes_requested' || (!latest && dispatch && dispatch.state !== 'failed'))
             ? leadCheck(task, guard) : null,

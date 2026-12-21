@@ -33,9 +33,9 @@ async function formFor(launch) {
   await new Promise(resolve => setImmediate(resolve))
   const byTag = tag => elements.filter(e => e.tag === tag)
   const [title, search] = byTag('input')
-  const [model, effort, source, reviewer, reviewModel, reviewEffort] = byTag('select')
+  const [model, effort, source, reviewer, reviewModel, reviewEffort, limit] = byTag('select')
   title.value = ' 新任务 '
-  return { reviewer, reviewModel, reviewEffort, model, effort, search, source, routes, submit: () => byTag('form')[0].onsubmit({ preventDefault() {} }) }
+  return { limit, reviewer, reviewModel, reviewEffort, model, effort, search, source, routes, submit: () => byTag('form')[0].onsubmit({ preventDefault() {} }) }
 }
 
 test('历史搜索需显式选择来源，切换模型刷新推理强度', async () => {
@@ -87,4 +87,24 @@ test('评审选项与主做分开，改成人工时清除模型并换请求编�
   assert.equal(calls[1].review_model, undefined)
   assert.equal(calls[1].review_effort, undefined)
   assert.notEqual(calls[0].key, calls[1].key)
+})
+
+test('自动返工默认关闭，改上限换请求编号，切换评审不会恢复旧授权', async () => {
+  const calls = []
+  const ui = await formFor(async (_, data) => { calls.push(data); throw new Error('offline') })
+  await ui.submit()
+  assert.equal(calls[0].rework_limit, undefined)
+  ui.limit.value = '2'
+  ui.limit.onchange()
+  await ui.submit()
+  assert.equal(calls[1].rework_limit, 2)
+  assert.notEqual(calls[0].key, calls[1].key)
+  ui.reviewer.value = 'manual'
+  ui.reviewer.onchange()
+  assert.equal(ui.limit.disabled, true)
+  await ui.submit()
+  assert.equal(calls[2].rework_limit, undefined)
+  ui.reviewer.value = 'codex'
+  ui.reviewer.onchange()
+  assert.equal(ui.limit.value, '0')
 })

@@ -29,7 +29,8 @@ CREATE TABLE IF NOT EXISTS task_launches (
 	review_agent TEXT NOT NULL DEFAULT '',
 	review_model TEXT NOT NULL DEFAULT '',
 	review_effort TEXT NOT NULL DEFAULT '',
-
+	rework_limit INTEGER NOT NULL DEFAULT 0,
+	rework_stopped INTEGER NOT NULL DEFAULT 0,
 	UNIQUE(user_id, request_key)
 );
 CREATE TABLE IF NOT EXISTS task_chat_sends (
@@ -58,6 +59,9 @@ CREATE TABLE IF NOT EXISTS task_reviews (
 	repo TEXT NOT NULL,
 	state TEXT NOT NULL CHECK (state IN ('queued', 'running', 'completed', 'failed')),
 	result TEXT NOT NULL DEFAULT '',
+	verdict TEXT NOT NULL DEFAULT '',
+	reason TEXT NOT NULL DEFAULT '',
+	return_event INTEGER NOT NULL DEFAULT 0,
 	commands TEXT NOT NULL DEFAULT '[]',
 	error TEXT NOT NULL DEFAULT ''
 );
@@ -110,9 +114,9 @@ func migrateTaskColumns(db *sql.DB) error {
 	defer tx.Rollback()
 	for table, columns := range map[string][]string{
 		"task_handoffs":   {"queued_at", "started_at", "finished_at"},
-		"task_reviews":    {"started_at", "finished_at"},
+		"task_reviews":    {"started_at", "finished_at", "verdict", "reason", "return_event"},
 		"task_deliveries": {"receipt_key"},
-		"task_launches":   {"review_agent", "review_model", "review_effort"},
+		"task_launches":   {"review_agent", "review_model", "review_effort", "rework_limit", "rework_stopped"},
 	} {
 		for _, column := range columns {
 			var exists bool
@@ -121,7 +125,7 @@ func migrateTaskColumns(db *sql.DB) error {
 			}
 			if !exists {
 				definition := " INTEGER NOT NULL DEFAULT 0"
-				if column == "receipt_key" || table == "task_launches" {
+				if column == "receipt_key" || column == "verdict" || column == "reason" || (table == "task_launches" && column != "rework_limit" && column != "rework_stopped") {
 					definition = " TEXT NOT NULL DEFAULT ''"
 				}
 				if _, err := tx.Exec("ALTER TABLE " + table + " ADD COLUMN " + column + definition); err != nil {
@@ -139,20 +143,23 @@ type TaskSession struct {
 }
 
 type Task struct {
-	ReviewAgent  string         `json:"review_agent,omitempty"`
-	ReviewModel  string         `json:"review_model,omitempty"`
-	ReviewEffort string         `json:"review_effort,omitempty"`
-	LeadModel    string         `json:"lead_model,omitempty"`
-	LeadEffort   string         `json:"lead_effort,omitempty"`
-	ID           int64          `json:"id"`
-	Title        string         `json:"title"`
-	HostID       *int64         `json:"host_id"`
-	Lead         TaskSession    `json:"lead"`
-	Reviewer     TaskSession    `json:"reviewer"`
-	Latest       *TaskEvent     `json:"latest"`
-	Workspace    *TaskWorkspace `json:"-"`
-	ChatThread   string         `json:"-"`
-	Chat         bool           `json:"chat,omitempty"`
+	ReworkLimit   int            `json:"rework_limit,omitempty"`
+	ReworkStopped bool           `json:"rework_stopped,omitempty"`
+	ReworkUsed    int            `json:"rework_used,omitempty"`
+	ReviewAgent   string         `json:"review_agent,omitempty"`
+	ReviewModel   string         `json:"review_model,omitempty"`
+	ReviewEffort  string         `json:"review_effort,omitempty"`
+	LeadModel     string         `json:"lead_model,omitempty"`
+	LeadEffort    string         `json:"lead_effort,omitempty"`
+	ID            int64          `json:"id"`
+	Title         string         `json:"title"`
+	HostID        *int64         `json:"host_id"`
+	Lead          TaskSession    `json:"lead"`
+	Reviewer      TaskSession    `json:"reviewer"`
+	Latest        *TaskEvent     `json:"latest"`
+	Workspace     *TaskWorkspace `json:"-"`
+	ChatThread    string         `json:"-"`
+	Chat          bool           `json:"chat,omitempty"`
 }
 
 type TaskWorkspace struct {
@@ -162,6 +169,7 @@ type TaskWorkspace struct {
 
 type WorkbenchTask struct {
 	Task
+	ReviewVerdict string `json:"review_verdict,omitempty"`
 	ReviewState   string `json:"review_state,omitempty"`
 	DeliveryState string `json:"delivery_state,omitempty"`
 	DispatchState string `json:"dispatch_state,omitempty"`
@@ -182,7 +190,8 @@ type TaskEvent struct {
 
 const taskColumns = `t.id, t.title, t.host_id, t.lead_name, t.lead_identity,
 	       t.reviewer_name, t.reviewer_identity, e.id, e.kind, e.revision, e.note, e.created_at, w.repo, w.base,
-	       COALESCE(l.model,''),COALESCE(l.effort,''),COALESCE(l.review_agent,''),COALESCE(l.review_model,''),COALESCE(l.review_effort,''),
+	       COALESCE(l.model,''),COALESCE(l.effort,''),COALESCE(l.review_agent,''),COALESCE(l.review_model,''),COALESCE(l.review_effort,''),COALESCE(l.rework_limit,0),COALESCE(l.rework_stopped,0),
+           (SELECT COUNT(*) FROM task_events re JOIN task_reviews rr ON rr.submission_id=re.id WHERE re.task_id=t.id AND rr.return_event<>0),
 	       COALESCE((SELECT cd.thread FROM task_launches cl JOIN task_dispatches cd ON cd.task_id=cl.task_id
 	         WHERE cl.task_id=t.id AND cl.user_id=t.user_id AND cd.state='sent' AND cd.repo=w.repo), '')`
 
@@ -198,7 +207,7 @@ func scanTask(row interface{ Scan(...any) error }, extra ...any) (Task, error) {
 	var id, created sql.NullInt64
 	var kind, revision, note, repo, base sql.NullString
 	fields := []any{&task.ID, &task.Title, &task.HostID, &task.Lead.Name, &task.Lead.Identity,
-		&task.Reviewer.Name, &task.Reviewer.Identity, &id, &kind, &revision, &note, &created, &repo, &base, &task.LeadModel, &task.LeadEffort, &task.ReviewAgent, &task.ReviewModel, &task.ReviewEffort, &task.ChatThread}
+		&task.Reviewer.Name, &task.Reviewer.Identity, &id, &kind, &revision, &note, &created, &repo, &base, &task.LeadModel, &task.LeadEffort, &task.ReviewAgent, &task.ReviewModel, &task.ReviewEffort, &task.ReworkLimit, &task.ReworkStopped, &task.ReworkUsed, &task.ChatThread}
 	err := row.Scan(append(fields, extra...)...)
 	if errors.Is(err, sql.ErrNoRows) {
 		return Task{}, ErrNotFound
@@ -247,8 +256,8 @@ func (s *Store) CreateTaskWithLaunch(ctx context.Context, owner, hostID int64, t
 		}
 	}
 	if launch != nil {
-		if _, err := tx.ExecContext(ctx, `INSERT INTO task_launches(task_id,user_id,request_key,model,effort,source_task,review_agent,review_model,review_effort)
-			VALUES (?,?,?,?,?,?,?,?,?)`, id, owner, launch.Key, launch.Model, launch.Effort, launch.Source, launch.ReviewAgent, launch.ReviewModel, launch.ReviewEffort); err != nil {
+		if _, err := tx.ExecContext(ctx, `INSERT INTO task_launches(task_id,user_id,request_key,model,effort,source_task,review_agent,review_model,review_effort,rework_limit)
+			VALUES (?,?,?,?,?,?,?,?,?,?)`, id, owner, launch.Key, launch.Model, launch.Effort, launch.Source, launch.ReviewAgent, launch.ReviewModel, launch.ReviewEffort, launch.ReworkLimit); err != nil {
 			return 0, err
 		}
 	}
@@ -257,7 +266,7 @@ func (s *Store) CreateTaskWithLaunch(ctx context.Context, owner, hostID int64, t
 
 func (s *Store) ListTasks(ctx context.Context, owner int64) ([]WorkbenchTask, error) {
 	rows, err := s.db.QueryContext(ctx, `SELECT `+taskColumns+`,
-		COALESCE(r.state, ''), COALESCE(f.state, ''), COALESCE(d.state, ''), COALESCE(h.state, '')`+taskFrom+`
+		COALESCE(r.state, ''), COALESCE(r.verdict,''), COALESCE(f.state, ''), COALESCE(d.state, ''), COALESCE(h.state, '')`+taskFrom+`
 		LEFT JOIN task_reviews r ON r.submission_id = e.id
 		LEFT JOIN task_deliveries f ON f.event_id = e.id
 		LEFT JOIN task_dispatches d ON d.id = (
@@ -273,7 +282,7 @@ func (s *Store) ListTasks(ctx context.Context, owner int64) ([]WorkbenchTask, er
 	tasks := []WorkbenchTask{}
 	for rows.Next() {
 		var item WorkbenchTask
-		task, err := scanTask(rows, &item.ReviewState, &item.DeliveryState, &item.DispatchState, &item.HandoffState)
+		task, err := scanTask(rows, &item.ReviewState, &item.ReviewVerdict, &item.DeliveryState, &item.DispatchState, &item.HandoffState)
 		if err != nil {
 			return nil, err
 		}
@@ -290,7 +299,7 @@ func (s *Store) GetTask(ctx context.Context, owner, id int64) (Task, error) {
 func (s *Store) TaskHistory(ctx context.Context, owner, id int64) ([]TaskEvent, error) {
 	rows, err := s.db.QueryContext(ctx, `
 		SELECT e.id, e.kind, e.revision, e.note, e.created_at, r.state, r.result, r.commands, r.error,
-			r.started_at, r.finished_at, d.state, d.detail, d.turn, d.checked_at, COALESCE(d.receipt_key,'') FROM task_events e
+			r.started_at, r.finished_at, COALESCE(r.verdict,''),COALESCE(r.reason,''),COALESCE(r.return_event,0), d.state, d.detail, d.turn, d.checked_at, COALESCE(d.receipt_key,'') FROM task_events e
 		JOIN tasks t ON t.id = e.task_id LEFT JOIN task_reviews r ON r.submission_id = e.id
 		LEFT JOIN task_deliveries d ON d.event_id = e.id
 		WHERE t.user_id = ? AND t.id = ? ORDER BY e.id DESC`, owner, id)
@@ -302,11 +311,13 @@ func (s *Store) TaskHistory(ctx context.Context, owner, id int64) ([]TaskEvent, 
 	for rows.Next() {
 		var event TaskEvent
 		var state, result, commands, message sql.NullString
+		var verdict, reason string
+		var returned int64
 		var deliveryState, detail, turn sql.NullString
 		var receiptKey string
 		var started, finished, checked sql.NullInt64
 		if err := rows.Scan(&event.ID, &event.Kind, &event.Revision, &event.Note, &event.CreatedAt,
-			&state, &result, &commands, &message, &started, &finished, &deliveryState, &detail, &turn, &checked, &receiptKey); err != nil {
+			&state, &result, &commands, &message, &started, &finished, &verdict, &reason, &returned, &deliveryState, &detail, &turn, &checked, &receiptKey); err != nil {
 			return nil, err
 		}
 		if state.Valid {
@@ -315,6 +326,7 @@ func (s *Store) TaskHistory(ctx context.Context, owner, id int64) ([]TaskEvent, 
 				return nil, err
 			}
 			review.StartedAt, review.FinishedAt = started.Int64, finished.Int64
+			review.Verdict, review.Reason, review.ReturnEvent = verdict, reason, returned
 			event.Review = &review
 		}
 		if deliveryState.Valid {

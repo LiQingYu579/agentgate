@@ -16,7 +16,12 @@ func TestOpenPreservesLegacyReviewResults(t *testing.T) {
 		t.Fatal(err)
 	}
 	_, err = old.Exec(schema + taskSchema + `
-		ALTER TABLE task_launches DROP COLUMN review_agent;
+		ALTER TABLE task_launches DROP COLUMN rework_limit;
+        ALTER TABLE task_launches DROP COLUMN rework_stopped;
+        ALTER TABLE task_reviews DROP COLUMN return_event;
+        ALTER TABLE task_reviews DROP COLUMN reason;
+        ALTER TABLE task_reviews DROP COLUMN verdict;
+        ALTER TABLE task_launches DROP COLUMN review_agent;
         ALTER TABLE task_launches DROP COLUMN review_model;
         ALTER TABLE task_launches DROP COLUMN review_effort;
         INSERT INTO users VALUES (1, 'owner', 'hash', 1);
@@ -39,7 +44,7 @@ func TestOpenPreservesLegacyReviewResults(t *testing.T) {
 			t.Fatal(err)
 		}
 		task, launch, err := s.FindLaunch(context.Background(), 1, "old")
-		if err != nil || task.LeadModel != "first" || launch.ReviewAgent != "" || launch.ReviewModel != "" || launch.ReviewEffort != "" {
+		if err != nil || task.LeadModel != "first" || launch.ReviewAgent != "" || launch.ReviewModel != "" || launch.ReviewEffort != "" || task.ReworkStopped || task.ReworkLimit != 0 || task.ReworkUsed != 0 {
 			t.Fatal(task, launch, err)
 		}
 		events, historyErr := s.TaskHistory(context.Background(), 1, 1)
@@ -47,7 +52,7 @@ func TestOpenPreservesLegacyReviewResults(t *testing.T) {
 		s.Close()
 		if historyErr != nil || len(events) != 2 || events[0].Delivery == nil || events[0].Delivery.ReceiptKey != "" ||
 			events[0].Delivery.Turn != "old-turn" || events[0].Delivery.State != "sent" || events[1].Review == nil ||
-			events[1].Review.Result != "legacy report" || events[1].Review.StartedAt != 0 || events[1].Review.FinishedAt != 0 {
+			events[1].Review.Verdict != "" || events[1].Review.ReturnEvent != 0 || events[1].Review.Result != "legacy report" || events[1].Review.StartedAt != 0 || events[1].Review.FinishedAt != 0 {
 			t.Fatalf("legacy report changed: %+v %v", events, historyErr)
 		}
 		if handoffErr != nil || len(jobs) != 1 || jobs[0].State != "passed" || jobs[0].QueuedAt != 0 {

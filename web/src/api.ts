@@ -50,6 +50,9 @@ export interface TaskDispatch extends TaskDelivery {
 }
 
 export interface TaskReview {
+  verdict?: 'pass' | 'changes' | 'unverified'
+  reason?: string
+  return_event?: number
   state: 'queued' | 'running' | 'completed' | 'failed'
   result?: string
   commands?: { command: string; exit_code: number }[]
@@ -82,12 +85,15 @@ export interface TaskEvent {
 }
 
 interface ReviewChoice {
+  rework_limit?: number
   review_agent?: 'codex' | 'manual' | 'claude'
   review_model?: string
   review_effort?: string
 }
 
 export interface Task extends ReviewChoice {
+  rework_used?: number
+  rework_stopped?: boolean
   lead_model?: string
   lead_effort?: string
   chat?: boolean
@@ -174,6 +180,7 @@ export interface SubmissionDiff {
 
 export interface WorkbenchTask extends Task {
   review_state?: TaskReview['state']
+  review_verdict?: TaskReview['verdict']
   delivery_state?: TaskDelivery['state']
   dispatch_state?: TaskDispatch['state']
   handoff_state?: TaskHandoff['state']
@@ -246,6 +253,7 @@ export const api = {
   prepareWorktree: (id: number) => request<TaskWorktree>('POST', `/api/tasks/${id}/worktree`),
   createTask: (data: { title: string; host_id: number; lead: TaskSession; reviewer?: TaskSession }) =>
     request<{ id: number }>('POST', '/api/tasks', data),
+  stopRework: (id: number) => request<{ stopped: boolean }>('POST', `/api/tasks/${id}/stop-rework`, {}),
   taskEvent: (id: number, data: { after: number; kind: TaskEventKind; revision: string; note: string; automatic?: boolean; deliver?: boolean; comments?: ReviewComment[] }) =>
     request<TaskEvent>('POST', `/api/tasks/${id}/events`, data),
   pushConfig: (signal: AbortSignal) => request<{ enabled: boolean; public_key?: string }>('GET', '/api/push/config', undefined, signal),

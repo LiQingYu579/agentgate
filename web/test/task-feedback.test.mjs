@@ -13,10 +13,10 @@ const { outputText: diffCode } = ts.transpileModule(await readFile(new URL('../s
 })
 
 // Exercise the task view with a controlled server snapshot and polling clock.
-async function openTask(leadStatus) {
+async function openTask(leadStatus, extra = {}) {
   const submission = { kind: 'submit', id: 1, revision: 'a'.repeat(40), created_at: 1 }
   const task = { id: 7, title: 'QA', lead: { name: 'main' }, reviewer: {}, can_relay: true,
-    latest: submission, history: [submission] }
+    latest: submission, history: [submission], ...extra }
   let tick
   if (leadStatus) Object.assign(task, { latest: undefined, history: [], can_dispatch: true, host_id: 1 })
   const calls = []
@@ -29,7 +29,7 @@ async function openTask(leadStatus) {
     scrollIntoView() {}, focus() {},
   })
   const modules = {
-    './api': { api: { task: async () => task, leadStatus, dispatchTask: async (...args) => calls.push(args),
+    './api': { api: { task: async () => task, stopRework: async id => { calls.push(id); task.rework_stopped = true }, leadStatus, dispatchTask: async (...args) => calls.push(args),
       feedbackDelivery: async (...args) => calls.push(args),
       submissionDiff: async () => ({ base: 'b'.repeat(40), revision: submission.revision,
         files: [{path: 'guide.md', added: 1, deleted: 1}],
@@ -126,4 +126,22 @@ test('a remote review decision leaves an unsaved local note visible with a warni
   assert.ok(page.nodes().includes(note))
   assert.equal(note.value, '未发送的意见')
   assert.ok(page.nodes().some(n => !n.hidden && n.textContent?.includes('其他设备已更新任务')))
+})
+
+test('复审只给建议，可停止后续轮次，已达上限时转人工处理', async () => {
+  for (const [verdict, label] of [['pass', '评审建议通过 · 等你确认'], ['unverified', '未验证 · 请人工复核'], ['changes', '评审建议修改 · 等你处理']]) {
+    const latest = { kind: 'submit', id: 1, revision: 'a'.repeat(40), review: { state: 'completed', verdict, reason: 'QA' } }
+    const ui = await openTask(null, { latest, history: [latest], rework_limit: 1, rework_used: verdict === 'changes' ? 1 : 0 })
+    assert.ok(ui.nodes().some(n => n.children.includes(label)))
+    assert.ok(ui.button('评审通过'))
+    const stop = ui.button('关闭后续自动返工')
+    if (verdict === 'changes') {
+      assert.ok(!stop)
+      assert.ok(ui.nodes().some(n => n.children.includes('已达上限，不再自动发回')))
+    } else {
+      await stop.onclick()
+      assert.deepEqual(ui.calls, [7])
+      assert.ok(!ui.button('关闭后续自动返工'))
+    }
+  }
 })
