@@ -150,7 +150,15 @@ func (s *Server) handleGetTask(w http.ResponseWriter, r *http.Request, u *store.
 	var command string
 	workspace := s.taskWorktree(id, task.Workspace)
 	canDispatch := s.canHandoff(u.ID, task) && (task.Workspace == nil || s.repositoryMatches(task.Workspace))
-	if canDispatch && (workspace == nil || workspace.Ready) {
+	var pending *store.Launch
+	if canDispatch && task.Lead.Identity == "" && task.Latest == nil {
+		pending, err = s.store.PendingLaunch(r.Context(), u.ID, id)
+		if err != nil {
+			s.internalError(w, err)
+			return
+		}
+	}
+	if canDispatch && pending == nil && (workspace == nil || workspace.Ready) {
 		switch {
 		case task.Latest == nil:
 			command = s.handoffCommand(id, 0, task.Lead.Identity, task.Workspace)
@@ -173,7 +181,8 @@ func (s *Server) handleGetTask(w http.ResponseWriter, r *http.Request, u *store.
 		Dispatches     []store.TaskDispatch   `json:"dispatches,omitempty"`
 		Worktree       *taskWorktree          `json:"worktree,omitempty"`
 		ReviewItems    []store.TaskReviewItem `json:"review_items,omitempty"`
-	}{task, history, reviewRepo, s.canRelay(u.ID, task), command, handoffs, canDispatch && task.Latest == nil, dispatches, workspace, items})
+		PendingLaunch  *store.Launch          `json:"pending_launch,omitempty"`
+	}{task, history, reviewRepo, s.canRelay(u.ID, task), command, handoffs, canDispatch && task.Latest == nil, dispatches, workspace, items, pending})
 }
 
 func (s *Server) handleLeadStatus(w http.ResponseWriter, r *http.Request, u *store.User) {

@@ -19,6 +19,15 @@ CREATE TABLE IF NOT EXISTS tasks (
 	reviewer_identity TEXT NOT NULL
 );
 CREATE INDEX IF NOT EXISTS tasks_user ON tasks(user_id, id);
+CREATE TABLE IF NOT EXISTS task_launches (
+	task_id INTEGER PRIMARY KEY REFERENCES tasks(id) ON DELETE CASCADE,
+	user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+	request_key TEXT NOT NULL,
+	model TEXT NOT NULL,
+	effort TEXT NOT NULL,
+	source_task INTEGER NOT NULL,
+	UNIQUE(user_id, request_key)
+);
 CREATE TABLE IF NOT EXISTS task_workspaces (
 	task_id INTEGER PRIMARY KEY REFERENCES tasks(id) ON DELETE CASCADE,
 	repo TEXT NOT NULL,
@@ -188,6 +197,10 @@ func (s *Store) CreateTask(ctx context.Context, owner, hostID int64, title strin
 }
 
 func (s *Store) CreateTaskWithWorkspace(ctx context.Context, owner, hostID int64, title string, lead, reviewer TaskSession, workspace *TaskWorkspace) (int64, error) {
+	return s.CreateTaskWithLaunch(ctx, owner, hostID, title, lead, reviewer, workspace, nil)
+}
+
+func (s *Store) CreateTaskWithLaunch(ctx context.Context, owner, hostID int64, title string, lead, reviewer TaskSession, workspace *TaskWorkspace, launch *Launch) (int64, error) {
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
 		return 0, err
@@ -206,6 +219,12 @@ func (s *Store) CreateTaskWithWorkspace(ctx context.Context, owner, hostID int64
 	}
 	if workspace != nil {
 		if _, err := tx.ExecContext(ctx, "INSERT INTO task_workspaces(task_id, repo, base) VALUES (?, ?, ?)", id, workspace.Repo, workspace.Base); err != nil {
+			return 0, err
+		}
+	}
+	if launch != nil {
+		if _, err := tx.ExecContext(ctx, `INSERT INTO task_launches(task_id,user_id,request_key,model,effort,source_task)
+			VALUES (?,?,?,?,?,?)`, id, owner, launch.Key, launch.Model, launch.Effort, launch.Source); err != nil {
 			return 0, err
 		}
 	}

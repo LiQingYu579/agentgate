@@ -27,6 +27,11 @@ export interface TmuxSession {
 }
 
 export type TaskRole = 'lead' | 'reviewer'
+export interface LeadOptions {
+  project: string
+  models: { model: string; isDefault: boolean; defaultReasoningEffort: string; efforts: string[] }[] | null
+  history: { id: number; title: string }[]
+}
 export type TaskSession = { name: string; identity: string }
 export type TaskEventKind = 'submit' | 'changes_requested' | 'approved'
 export interface TaskDelivery {
@@ -99,6 +104,7 @@ export interface TaskDetail extends Task {
   handoff_command?: string
   handoffs?: TaskHandoff[]
   can_dispatch?: boolean
+  pending_launch?: { key: string; model: string; effort: string; source: number }
   dispatches?: TaskDispatch[]
   worktree?: TaskWorktree
   review_items?: ReviewItem[]
@@ -207,6 +213,9 @@ export const api = {
   decideReviewItem: (task: number, item: number, submission: number, resolved: boolean) =>
     request<{resolved: boolean}>('POST', `/api/tasks/${task}/review-items/${item}`, { submission_id: submission, resolved }),
   leadStatus: (id: number) => request<LeadStatus>('GET', `/api/tasks/${id}/lead-status`),
+  leadOptions: (id: number) => request<LeadOptions>('GET', `/api/hosts/${id}/lead-options`),
+  launch: (id: number, data: { title: string; key: string; model: string; effort: string; source: number }) =>
+    request<{ id: number }>('POST', `/api/hosts/${id}/launch`, data),
   dispatchTask: (id: number, note: string, thread: string) => request<{ id: number }>('POST', `/api/tasks/${id}/dispatch`, { note, thread }),
   feedbackDelivery: (id: number, event: number, key: string, action: 'retry' | 'check') =>
     request<{ ok: boolean }>('POST', `/api/tasks/${id}/feedback-delivery`, { event, receipt_key: key, action }),

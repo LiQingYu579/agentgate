@@ -35,8 +35,8 @@ var errShell = errors.New("主做终端已回到命令行，请先接回 Codex")
 var errSelect = errors.New("请在主做窗格内用 codex resume 加完整对话 ID 接回原对话")
 
 // Resolve requires one pane in the original tmux session and a foreground
-// Codex explicitly resumed with a UUID. A name, title, or last-used thread is
-// insufficient. When the TUI is disconnected, a known thread can still queue.
+// Codex explicitly resumed with a UUID or attached to its verified private
+// server. A name, title, or last-used thread is insufficient.
 func (r Local) Resolve(ctx context.Context, name, identity string) (Target, error) {
 	if !sshx.ValidSessionName(name) || !sshx.ValidSessionIdentity(identity) {
 		return Target{}, errors.New("原 tmux 会话不可用")
@@ -68,12 +68,14 @@ func (r Local) Resolve(ctx context.Context, name, identity string) (Target, erro
 	if err != nil {
 		return Target{}, errors.New("无法核对主做 Codex 进程")
 	}
-	thread := resumedThread(strings.Split(string(args), "\x00"))
-	if thread == "" {
-		return Target{}, errSelect
-	}
+	argv := strings.Split(string(args), "\x00")
+	thread := resumedThread(argv)
 	links, _ := exec.CommandContext(ctx, "ss", "-xanpH").Output()
-	return Target{Thread: thread, socket: connectedDaemon(string(links), pid, os.Getuid())}, nil
+	socket := connectedDaemon(string(links), pid, os.Getuid())
+	if thread == "" {
+		return managedTarget(ctx, name, argv, socket)
+	}
+	return Target{Thread: thread, socket: socket}, nil
 }
 
 func foreground(pid int) int {
@@ -149,12 +151,7 @@ func probe(ctx context.Context, target Target) (*client, string, string) {
 	if err != nil {
 		return nil, "offline", "等待主做的 Codex 后台连接"
 	}
-	var loaded struct {
-		Data       []string `json:"data"`
-		NextCursor *string  `json:"nextCursor"`
-	}
-	err = c.call("thread/loaded/list", map[string]int{"limit": 2}, &loaded)
-	if err != nil || len(loaded.Data) != 1 || loaded.Data[0] != target.Thread || loaded.NextCursor != nil {
+	if target.Thread == "" || c.onlyThread() != target.Thread {
 		c.conn.CloseNow()
 		return nil, "unavailable", "等待后台只接入已绑定的主做对话"
 	}

@@ -1,1 +1,2 @@
 /scripts/*.sh text eol=lf
+/internal/relay/*.sh text eol=lf

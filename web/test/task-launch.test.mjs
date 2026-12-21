@@ -1,0 +1,71 @@
+import assert from 'node:assert/strict'
+import { webcrypto } from 'node:crypto'
+import { readFile } from 'node:fs/promises'
+import { test } from 'node:test'
+import vm from 'node:vm'
+import ts from 'typescript'
+
+const { outputText } = ts.transpileModule(await readFile(new URL('../src/task-launch.ts', import.meta.url), 'utf8'), {
+  compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 },
+})
+
+async function formFor(launch) {
+  const elements = []
+  function mount(node, ...children) {
+    node.children = children
+    if (node.tag === 'select') node.value = (children.find(c => c.selected) ?? children[0])?.value ?? ''
+  }
+  function h(tag, props, ...children) {
+    const node = { tag, value: '', isConnected: true, ...props,
+      addEventListener(event, fn) { this['on' + event] = fn } }
+    mount(node, ...children)
+    elements.push(node)
+    return node
+  }
+  const options = { project: 'demo', history: [{ id: 1, title: 'docs' }, { id: 4, title: '手机' }],
+    models: [{ model: 'first', efforts: ['low'] }, { model: 'second', efforts: ['low', 'high'], defaultReasoningEffort: 'high' }] }
+  const modules = { './dom': { h, mount }, './api': { api: { launch, leadOptions: async () => options } } }
+  const exports = {}
+  vm.runInNewContext(outputText, { exports, require: key => modules[key], crypto: webcrypto })
+  const routes = []
+  exports.launchForm({ id: 3, name: 'vm' }, p => p, hash => routes.push(hash))
+  await Promise.resolve()
+  await new Promise(resolve => setImmediate(resolve))
+  const byTag = tag => elements.filter(e => e.tag === tag)
+  const [title, search] = byTag('input')
+  const [model, effort, source] = byTag('select')
+  title.value = ' 新任务 '
+  return { model, effort, search, source, routes, submit: () => byTag('form')[0].onsubmit({ preventDefault() {} }) }
+}
+
+test('历史搜索需显式选择来源，切换模型刷新推理强度', async () => {
+  const calls = []
+  const ui = await formFor(async (host, data) => { calls.push({host, ...data}); return {id: 7} })
+  ui.search.value = '手机'
+  ui.search.oninput()
+  assert.deepEqual(ui.source.children.map(n => n.value), ['0', '4'])
+  assert.equal(ui.source.value, '0')
+  ui.source.value = '4'
+  ui.source.onchange()
+  ui.model.value = 'second'
+  ui.model.onchange()
+  assert.equal(ui.effort.value, 'high')
+  await ui.submit()
+  assert.deepEqual(calls, [{ host: 3, title: '新任务', source: 4, model: 'second', effort: 'high', key: calls[0].key }])
+  assert.deepEqual(ui.routes, ['#/tasks/7'])
+})
+
+test('重复点击只提交一次，丢失响应时重试沿用请求编号，更换参数才生成新编号', async () => {
+  const keys = []
+  const ui = await formFor(async (_, data) => { keys.push(data.key); throw new Error('offline') })
+  await Promise.all([ui.submit(), ui.submit()])
+  assert.equal(keys.length, 1)
+  await ui.submit()
+  assert.match(keys[0], /^[0-9a-f]{32}$/)
+  assert.equal(keys[0], keys[1])
+  ui.model.value = 'second'
+  ui.model.onchange()
+  await ui.submit()
+  assert.notEqual(keys[1], keys[2])
+  assert.equal(ui.routes.length, 0)
+})

@@ -2,6 +2,7 @@ import { api, ApiError, type Host, type ReviewComment, type ReviewItem, type Tas
 import { h, mount } from './dom'
 import { formatReviewReport } from './review-report'
 import { referenceLabel, submissionDiffView } from './task-diff'
+import { launchForm } from './task-launch'
 
 type Guard = <T>(request: Promise<T>) => Promise<T>
 
@@ -229,8 +230,16 @@ function newTaskForm(hosts: Host[], guard: Guard, go: (hash: string) => void) {
       host.disabled = lead.disabled = reviewer.disabled = reload.disabled = submit.disabled = false
     }
   })
-  void listSessions()
-  return form
+  const automatic = hosts.find(item => item.task_automatic)
+  if (!automatic) {
+    void listSessions()
+    return form
+  }
+  const manual = disclosure('绑定已有终端或其他主机', 'bind-existing', form)
+  manual.addEventListener('toggle', () => {
+    if (manual.open && !loading) void listSessions()
+  })
+  return h('div', {}, launchForm(automatic, guard, go), manual)
 }
 
 function roleCard(task: Task, role: TaskRole, text: string) {
@@ -441,12 +450,15 @@ function historyRow(event: TaskEvent, current: boolean, diffFor: (id: number) =>
 }
 
 function leadCheck(task: TaskDetail, guard: Guard, onTarget?: (thread: string) => void) {
+  let attempts = 0
+  let scheduled: ReturnType<typeof setTimeout> | undefined
   const result = h('div', { role: 'status' })
   const retry = h('button', { type: 'button', class: 'small secondary', onclick: () => void check() }, '重新检查')
   const terminal = h('a', { class: 'task-link', target: '_blank', rel: 'noopener',
     href: `#/term/${task.host_id}/${encodeURIComponent(task.lead.name)}?task=${task.id}&role=lead` }, '打开主做终端')
   const check = async () => {
     if (retry.disabled) return
+    if (scheduled !== undefined) clearTimeout(scheduled)
     retry.disabled = true
     onTarget?.('')
     mount(result, h('strong', {}, '正在检查主做…'))
@@ -454,6 +466,9 @@ function leadCheck(task: TaskDetail, guard: Guard, onTarget?: (thread: string) =
       const status = await guard(api.leadStatus(task.id))
       const queued = status.state === 'busy'
       const usable = status.state === 'ready' || queued
+      if (task.lead.name.startsWith('ag-') && !usable && attempts++ < 4 && !task.latest) {
+        scheduled = setTimeout(() => { if (result.isConnected) void check() }, 2000)
+      }
       if (usable && status.thread) onTarget?.(status.thread)
       const origin = status.source_task && status.source_task !== task.id ? `任务 #${status.source_task} 的历史对话` : '对话'
       const help = status.command ? '打开主做终端，点「接回主做」。接回后回到这里重新检查。'
@@ -471,6 +486,26 @@ function leadCheck(task: TaskDetail, guard: Guard, onTarget?: (thread: string) =
 }
 
 function dispatchSection(task: TaskDetail, guard: Guard, refresh: () => Promise<void>) {
+  const pending = task.pending_launch
+  const host = task.host_id
+  if (pending && host && task.can_dispatch) {
+    const error = errorLine()
+    const retry = h('button', { type: 'button' }, '重试启动主做')
+    retry.addEventListener('click', async () => {
+      if (retry.disabled) return
+      retry.disabled = true
+      error.hidden = true
+      try {
+        await guard(api.launch(host, { ...pending, title: task.title }))
+        await refresh()
+      } catch (err) {
+        showError(error, err)
+      } finally {
+        retry.disabled = false
+      }
+    })
+    return h('div', {}, h('p', { role: 'status' }, '主做尚未绑定。重试会沿用这个任务和原来的启动选项。'), error, retry)
+  }
   const history = task.dispatches ?? []
   if (!task.can_dispatch && history.length === 0) return null
   const last = history[0]
@@ -697,7 +732,7 @@ export function taskDetailView(id: number, guard: Guard) {
           reviewItemsPanel(task, submission, editableSubmission !== undefined, guard, refresh),
           latest?.kind === 'submit' ? manualForm?.element : null,
           submission?.review ? reviewResult(submission.review, submission.id) : null),
-        h('section', { class: 'card task-tools' },
+        task.pending_launch ? null : h('section', { class: 'card task-tools' },
           roleCard(task, 'lead', '主做'),
           disclosure('手动交接', 'tools',
             roleCard(task, 'reviewer', '评审'),
@@ -718,7 +753,7 @@ export function taskDetailView(id: number, guard: Guard) {
             job.error ? h('p', { class: 'error' }, job.error) : null,
             commandResults(job.commands, '交付检查及退出码', `check-${job.id}`))))))
       }
-      mount(root, ...sections)
+      mount(root, ...sections.filter(section => section !== null))
       for (const node of root.querySelectorAll<HTMLDetailsElement>('details[data-disclosure]')) {
         node.open = opened.has(node.dataset.disclosure)
       }
