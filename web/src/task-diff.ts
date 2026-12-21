@@ -39,6 +39,8 @@ function patchRows(diff: SubmissionDiff, selectLine: (line: LineReference) => vo
     }
   }
   return h('div', {},
+    canReference && root.querySelector('.diff-line-button')
+      ? h('p', { class: 'diff-comment-help' }, '点行号旁的「＋」写意见。左列是原版，右列是交付版。') : null,
     root, lines.length > maxPreviewLines ? h('p', { class: 'hint' }, `已显示前 ${maxPreviewLines} 行。`) : null)
 
   function lineNumber(line: number | undefined, side: LineReference['side'], path?: string, revision?: string) {
@@ -50,7 +52,7 @@ function patchRows(diff: SubmissionDiff, selectLine: (line: LineReference) => vo
       h('span', { class: 'diff-static-number' }, String(line)),
       h('button', { type: 'button', class: 'diff-line-button', title: `给${label}第 ${line} 行写意见`,
         'aria-label': `给${label}第 ${line} 行写意见`, onclick: () => selectLine({path, line, revision, side}) },
-      String(line)))
+      h('span', { class: 'diff-plus', 'aria-hidden': 'true' }, '+'), String(line)))
   }
 }
 
@@ -64,7 +66,8 @@ export function submissionDiffView(taskID: number, submissionID: number, guard: 
   appendNote: (comment: ReviewComment) => string | undefined) {
   const region = h('div', { class: 'diff-content' })
   const title = h('strong')
-  const input = h('textarea', { rows: 3, maxLength: 500, 'aria-label': '逐行评审意见' })
+  const input = h('textarea', { rows: 3, maxLength: 500, 'aria-label': '逐行评审意见',
+    placeholder: '希望这一行怎么改？加入后可继续评论其他行。' })
   const error = h('p', { class: 'error', hidden: true, role: 'alert' })
   const status = h('p', { class: 'hint diff-comment-status', hidden: true, role: 'status' })
   const editor = h('div', { class: 'diff-comment-editor', hidden: true },
@@ -72,7 +75,8 @@ export function submissionDiffView(taskID: number, submissionID: number, guard: 
       h('button', { type: 'button', onclick: addLineNote }, '加入评审意见'),
       h('button', { type: 'button', class: 'secondary', onclick: clearLineNote }, '取消')))
   const section = h('details', { class: 'task-disclosure task-diff', 'data-disclosure': `diff-${submissionID}` },
-    h('summary', {}, '查看代码改动'), editor, status, region)
+    h('summary', {}, '查看代码改动', h('span', { class: 'diff-comment-entry' }, '＋ 逐行评审')),
+    region, editor, status)
   let requested = false
   let selected: LineReference | undefined
   let editable = false
@@ -91,6 +95,7 @@ export function submissionDiffView(taskID: number, submissionID: number, guard: 
       error.hidden = false
     } else {
       selected = reference
+      status.hidden = true
       title.textContent = referenceLabel(reference)
       error.hidden = true
       editor.hidden = false
@@ -109,8 +114,9 @@ export function submissionDiffView(taskID: number, submissionID: number, guard: 
       return
     }
     clearLineNote()
-    status.textContent = '已加入本轮评审意见。确认后可一起发回。'
+    status.textContent = '意见已加入，尚未发送。可继续选行，或在下方发回修改。'
     status.hidden = false
+    status.scrollIntoView({ block: 'nearest' })
   }
 
   function showError(target: HTMLElement, error: unknown, retry: () => void) {
@@ -156,8 +162,7 @@ export function submissionDiffView(taskID: number, submissionID: number, guard: 
     }
     pick.addEventListener('change', () => void loadFile())
     mount(region, ...(scopeField ? [scopeField] : []), comparison, h('label', { class: 'task-field' },
-      `${diff.files.length} 个文件${diff.truncated ? '（列表已截断）' : ''}`, pick),
-      h('p', { class: 'hint diff-comment-help' }, '点行号写一条评审意见。'), preview)
+      `${diff.files.length} 个文件${diff.truncated ? '（列表已截断）' : ''}`, pick), preview)
     void loadFile()
   }
 

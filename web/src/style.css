@@ -415,20 +415,53 @@ button.danger {
   user-select: none;
 }
 .task-diff:not([data-commentable]) .diff-line-button,
+.task-diff:not([data-commentable]) .diff-comment-entry,
 .task-diff:not([data-commentable]) .diff-comment-help,
 .task-diff[data-commentable] .diff-static-number {
   display: none;
 }
+.task-diff[data-commentable] > summary {
+  color: var(--text);
+  font-weight: 600;
+}
+.diff-comment-entry {
+  display: inline-block;
+  margin-inline-start: 0.65rem;
+  border-radius: 6px;
+  padding: 0.25rem 0.55rem;
+  background: var(--accent);
+  color: white;
+  font-size: 0.88rem;
+}
+.diff-comment-help {
+  font-size: 0.9rem;
+  margin-bottom: 0.5rem;
+}
+.task-diff[data-commentable] .diff-line {
+  grid-template-columns: minmax(4.5em, auto) minmax(4.5em, auto) 1fr;
+  align-items: center;
+}
+.diff-plus {
+  display: inline-grid;
+  place-items: center;
+  width: 1.2rem;
+  height: 1.2rem;
+  background: var(--accent);
+  color: white;
+  border-radius: 5px;
+  font: bold 1rem/1 system-ui;
+}
 .diff-line-button {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.2em;
   width: 100%;
-  min-height: 34px;
+  min-height: 44px;
   padding: 0 0.3em;
   border-radius: 0;
   background: transparent;
-  color: inherit;
-  text-align: end;
-  text-decoration: underline;
-  text-underline-offset: 0.16em;
+  color: var(--text);
 }
 .diff-line-button:focus-visible,
 .diff-line-button:hover {
@@ -439,8 +472,8 @@ button.danger {
   display: grid;
   gap: 0.55rem;
   padding: 0.65rem;
-  margin-bottom: 0.55rem;
-  border: 1px solid var(--line);
+  margin-top: 0.55rem;
+  border: 1px solid var(--accent);
   border-radius: 7px;
 }
 .diff-comment-editor strong {
@@ -448,9 +481,12 @@ button.danger {
 }
 .diff-comment-editor textarea {
   width: 100%;
+  font: inherit;
+  font-size: 16px;
 }
 .diff-comment-status {
-  margin-bottom: 0.45rem;
+  margin-top: 0.55rem;
+  color: var(--text);
 }
 .diff-added {
   background: color-mix(in srgb, #3a9a66 18%, var(--card));

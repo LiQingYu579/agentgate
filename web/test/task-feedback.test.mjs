@@ -8,6 +8,10 @@ const { outputText } = ts.transpileModule(await readFile(new URL('../src/tasks.t
   compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 },
 })
 
+const { outputText: diffCode } = ts.transpileModule(await readFile(new URL('../src/task-diff.ts', import.meta.url), 'utf8'), {
+  compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 },
+})
+
 // Exercise the task view with a controlled server snapshot and polling clock.
 async function openTask() {
   const submission = { kind: 'submit', id: 1, revision: 'a'.repeat(40), created_at: 1 }
@@ -17,14 +21,22 @@ async function openTask() {
   const calls = []
   const h = (tag, props = {}, ...children) => ({
     tag, children, value: '', isConnected: true, ...props,
-    addEventListener() {}, querySelectorAll: () => [], append(child) { this.children.push(child) },
+    addEventListener(event, fn) { this['on' + event] = fn },
+    toggleAttribute(name, value) { this[name] = value },
+    querySelector(selector) { return nodes(this).find(n => '.' + n.class === selector) },
+    querySelectorAll: () => [], append(child) { this.children.push(child) },
+    scrollIntoView() {}, focus() {},
   })
   const modules = {
-    './api': { api: { task: async () => task, feedbackDelivery: async (...args) => calls.push(args) } },
+    './api': { api: { task: async () => task, feedbackDelivery: async (...args) => calls.push(args),
+      submissionDiff: async () => ({ base: 'b'.repeat(40), revision: submission.revision,
+        files: [{path: 'guide.md', added: 1, deleted: 1}],
+        patch: 'diff --git a/guide.md b/guide.md\n@@ -3 +3 @@\n-old\n+new\n' }) } },
     './dom': { h, mount: (parent, ...children) => { parent.children = children } },
     './review-report': {},
-    './task-diff': { submissionDiffView: () => ({ element: h('details'), setEditable() {}, hasPendingNote: () => false }) },
+    './task-diff': {},
   }
+  vm.runInNewContext(diffCode, { exports: modules['./task-diff'], require: name => modules[name] })
   const exports = {}
   vm.runInNewContext(outputText, {
     exports, require: name => modules[name], document: { hidden: false }, HTMLElement: class {},
@@ -37,7 +49,7 @@ async function openTask() {
     return el?.tag ? [el, ...el.children.filter(Boolean).flatMap(nodes)] : []
   }
   return {
-    calls, nodes, button: name => nodes().find(n => n.tag === 'button' && n.children.includes(name)),
+    calls, nodes, settle, button: name => nodes().find(n => n.tag === 'button' && n.children.includes(name)),
     async update(state, key, turn) {
       task.latest = { kind: 'changes_requested', id: 2, revision: submission.revision, created_at: 2,
         delivery: { state, receipt_key: key, turn } }
@@ -48,6 +60,30 @@ async function openTask() {
     },
   }
 }
+
+test('line review opens from the diff and keeps original and submitted lines separate', async () => {
+  const page = await openTask()
+  const find = cls => page.nodes().find(n => n.class === cls)
+  const section = page.nodes().find(n => n['data-commentable'])
+  assert.ok(find('diff-comment-entry'))
+  section.open = true
+  section.ontoggle()
+  await page.settle()
+  const buttons = page.nodes().filter(n => n.class === 'diff-line-button')
+  assert.equal(buttons.length, 2)
+  assert.ok(buttons.every(b => b.children.some(c => c.class === 'diff-plus')))
+  for (const [i, label] of ['对比起点 bbbbbbbbbbbb', '交付版 aaaaaaaaaaaa'].entries()) {
+    buttons[i].onclick()
+    const editor = find('diff-comment-editor')
+    assert.equal(editor.hidden, false)
+    assert.equal(editor.children[0].textContent, `guide.md:3（${label}）`)
+    editor.children[1].value = '修改本行'
+    page.button('加入评审意见').onclick()
+    assert.equal(editor.hidden, true)
+    assert.match(find('hint diff-comment-status').textContent, /尚未发送/)
+    assert.equal(find('task-history review-drafts').children.length, i + 1)
+  }
+})
 
 test('a second device sees feedback, retries only a failure and checks an uncertain receipt without sending', async () => {
   const page = await openTask()
