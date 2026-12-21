@@ -21,6 +21,8 @@ func TestOpenPreservesLegacyReviewResults(t *testing.T) {
 			VALUES (1, 1, 'legacy', 'main', '1', 'review', '2');
 		INSERT INTO task_events VALUES (1, 1, 'submit', 'legacy revision', '', 10);
 		INSERT INTO task_reviews(submission_id, repo, state, result) VALUES (1, '/repo', 'completed', 'legacy report');
+		INSERT INTO task_events VALUES (2, 1, 'changes_requested', 'legacy revision', 'comment', 11);
+		INSERT INTO task_deliveries(event_id, thread, state, turn) VALUES (2, 'original', 'sent', 'old-turn');
 		INSERT INTO task_handoffs(task_id, after_event, repo, revision, state, submission_id)
 			VALUES (1, 0, '/repo', 'legacy revision', 'passed', 1);`)
 	old.Close()
@@ -35,8 +37,9 @@ func TestOpenPreservesLegacyReviewResults(t *testing.T) {
 		events, historyErr := s.TaskHistory(context.Background(), 1, 1)
 		jobs, handoffErr := s.TaskHandoffs(context.Background(), 1, 1)
 		s.Close()
-		if historyErr != nil || len(events) != 1 || events[0].Review == nil ||
-			events[0].Review.Result != "legacy report" || events[0].Review.StartedAt != 0 || events[0].Review.FinishedAt != 0 {
+		if historyErr != nil || len(events) != 2 || events[0].Delivery == nil || events[0].Delivery.ReceiptKey != "" ||
+			events[0].Delivery.Turn != "old-turn" || events[0].Delivery.State != "sent" || events[1].Review == nil ||
+			events[1].Review.Result != "legacy report" || events[1].Review.StartedAt != 0 || events[1].Review.FinishedAt != 0 {
 			t.Fatalf("legacy report changed: %+v %v", events, historyErr)
 		}
 		if handoffErr != nil || len(jobs) != 1 || jobs[0].State != "passed" || jobs[0].QueuedAt != 0 {

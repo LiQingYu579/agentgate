@@ -87,6 +87,8 @@ func (s *Store) QueueHandoff(ctx context.Context, owner, host, id, after int64, 
 		if err := endPendingDispatch(ctx, tx, id); err != nil {
 			return 0, err
 		}
+	} else if err := endPendingFeedback(ctx, tx, after); err != nil {
+		return 0, err
 	}
 	err = tx.QueryRowContext(ctx, `INSERT INTO task_handoffs(task_id, after_event, repo, revision, state, queued_at)
 		VALUES (?, ?, ?, ?, 'queued', ?) RETURNING id`, id, after, repo, revision, time.Now().Unix()).Scan(&jobID)

@@ -180,9 +180,56 @@ func (r Local) Deliver(ctx context.Context, target Target, message, workdir stri
 		return "failed", "Codex 拒绝接收，请核对主做终端", ""
 	}
 	if err != nil || receipt.Turn.ID == "" {
-		return "unknown", "回执未确认，请在原对话核对后再手动发送", ""
+		return "unknown", "连接中断，请核对原对话", ""
 	}
 	return "sent", "", receipt.Turn.ID
+}
+
+// FindReceipt only reads the bound conversation. An absent marker is not
+// evidence of rejection (the daemon may have truncated the history).
+func (r Local) FindReceipt(ctx context.Context, target Target, marker string) (string, error) {
+	missing := errors.New("暂未查到回执，请打开主做终端核对原对话")
+	if marker == "" || target.socket == "" {
+		return "", missing
+	}
+	c, err := dial(ctx, target.socket)
+	if err != nil {
+		return "", missing
+	}
+	defer c.conn.CloseNow()
+	var data struct {
+		Thread struct {
+			ID    string
+			Turns []struct {
+				ID    string
+				Items []struct {
+					Type    string
+					Content json.RawMessage
+				}
+			}
+		}
+	}
+	err = c.call("thread/read", map[string]any{"threadId": target.Thread, "includeTurns": true}, &data)
+	if err != nil || data.Thread.ID != target.Thread {
+		return "", missing
+	}
+	for _, turn := range data.Thread.Turns {
+		for _, item := range turn.Items {
+			if item.Type != "userMessage" || turn.ID == "" {
+				continue
+			}
+			var blocks []struct{ Type, Text string }
+			if json.Unmarshal(item.Content, &blocks) != nil {
+				continue
+			}
+			for _, block := range blocks {
+				if block.Type == "text" && strings.HasPrefix(block.Text, marker+"\n") {
+					return turn.ID, nil
+				}
+			}
+		}
+	}
+	return "", missing
 }
 
 func dial(ctx context.Context, socket string) (*client, error) {

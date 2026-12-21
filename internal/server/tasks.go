@@ -312,14 +312,21 @@ func (s *Server) handleTaskEvent(w http.ResponseWriter, r *http.Request, u *stor
 			s.writeTaskError(w, store.ErrTaskConflict)
 			return
 		}
-		ctx, cancel := context.WithTimeout(r.Context(), 3*time.Second)
-		target, err := s.cfg.Relay.Resolve(ctx, task.Lead.Name, task.Lead.Identity)
-		cancel()
+		thread, err = s.store.FeedbackThread(r.Context(), u.ID, id)
 		if err != nil {
-			writeErr(w, http.StatusConflict, err.Error())
+			s.writeTaskError(w, err)
 			return
 		}
-		thread = target.Thread
+		if thread == "" {
+			ctx, cancel := context.WithTimeout(r.Context(), 3*time.Second)
+			target, err := s.cfg.Relay.Resolve(ctx, task.Lead.Name, task.Lead.Identity)
+			cancel()
+			if err != nil {
+				writeErr(w, http.StatusConflict, err.Error())
+				return
+			}
+			thread = target.Thread
+		}
 	}
 	event, err := s.store.AppendTaskEvent(r.Context(), u.ID, id, req.After,
 		store.TaskEvent{Kind: req.Kind, Revision: req.Revision, Note: req.Note, Comments: req.Comments}, reviewRepo, thread)

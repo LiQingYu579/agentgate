@@ -30,6 +30,7 @@ export type TaskRole = 'lead' | 'reviewer'
 export type TaskSession = { name: string; identity: string }
 export type TaskEventKind = 'submit' | 'changes_requested' | 'approved'
 export interface TaskDelivery {
+  receipt_key?: string
   state: 'pending' | 'sending' | 'sent' | 'failed' | 'unknown' | 'superseded'
   detail?: string
   turn?: string
@@ -198,6 +199,8 @@ export const api = {
   decideReviewItem: (task: number, item: number, submission: number, resolved: boolean) =>
     request<{resolved: boolean}>('POST', `/api/tasks/${task}/review-items/${item}`, { submission_id: submission, resolved }),
   dispatchTask: (id: number, note: string) => request<{ id: number }>('POST', `/api/tasks/${id}/dispatch`, { note }),
+  feedbackDelivery: (id: number, event: number, key: string, action: 'retry' | 'check') =>
+    request<{ ok: boolean }>('POST', `/api/tasks/${id}/feedback-delivery`, { event, receipt_key: key, action }),
   prepareWorktree: (id: number) => request<TaskWorktree>('POST', `/api/tasks/${id}/worktree`),
   createTask: (data: { title: string; host_id: number; lead: TaskSession; reviewer?: TaskSession }) =>
     request<{ id: number }>('POST', '/api/tasks', data),

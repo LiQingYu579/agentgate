@@ -22,7 +22,7 @@ jobs:
         with:
           node-version: 22
       - name: 编译（前端嵌入二进制，版本号取自标签）
-        run: make build
+        run: make build VERSION="$GITHUB_REF_NAME" GOPROXY=https://proxy.golang.org,direct NPM_REGISTRY=https://registry.npmjs.org
       - name: 打包
         run: tar -czf "agentgate-${GITHUB_REF_NAME}-linux-amd64.tar.gz" -C bin agentgate
       - name: 创建 Release 并上传附件

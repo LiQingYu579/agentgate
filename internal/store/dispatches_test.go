@@ -102,4 +102,56 @@ func TestManualSubmissionSupersedesPendingDispatchAndPreservesFeedback(t *testin
 	if err != nil || job.Dispatch || job.ID != feedback.ID || job.Revision != event.Revision {
 		t.Fatalf("feedback delivery changed: %+v %v", job, err)
 	}
+	if thread, err := s.FeedbackThread(ctx, owner, task); err != nil || thread != "thread" {
+		t.Fatalf("lost original thread: %q %v", thread, err)
+	}
+	fail := func(j DeliveryJob) {
+		t.Helper()
+		if updated, err := s.SetDelivery(ctx, j, "pending", "failed", "offline", ""); err != nil || !updated {
+			t.Fatalf("fail attempt: %v", err)
+		}
+	}
+	fail(job)
+	retry := func(key string) error {
+		return s.RetryFeedback(ctx, owner, host, task, feedback.ID, key)
+	}
+	if err := s.RetryFeedback(ctx, owner+1, host, task, feedback.ID, job.ReceiptKey); !errors.Is(err, ErrTaskConflict) {
+		t.Fatalf("foreign retry: %v", err)
+	}
+	if err := retry(job.ReceiptKey); err != nil {
+		t.Fatal(err)
+	}
+	next, err := s.NextDelivery(ctx, owner, host)
+	if err != nil || next.ID != job.ID || next.ReceiptKey == job.ReceiptKey || next.Thread != job.Thread {
+		t.Fatalf("wrong retry: %+v %v", next, err)
+	}
+	if ok, err := s.SetDelivery(ctx, job, "pending", "sending", "", ""); ok || err != nil {
+		t.Fatalf("stale worker claimed the next attempt: %v", err)
+	}
+	fail(next)
+	if err := retry(job.ReceiptKey); !errors.Is(err, ErrTaskConflict) {
+		t.Fatalf("duplicate retry restarted a later failure: %v", err)
+	}
+	if err := retry(next.ReceiptKey); err != nil {
+		t.Fatal(err)
+	}
+	current, err := s.NextDelivery(ctx, owner, host)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if ok, err := s.SetDelivery(ctx, current, "pending", "sending", "", ""); !ok || err != nil {
+		t.Fatal("failed to claim current feedback")
+	}
+	if err := s.RecoverDeliveries(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if err := retry(current.ReceiptKey); !errors.Is(err, ErrTaskConflict) {
+		t.Fatalf("restarted an uncertain delivery: %v", err)
+	}
+	if ok, err := s.SetDelivery(ctx, current, "unknown", "sent", "", "turn-id"); !ok || err != nil {
+		t.Fatalf("receipt recovery failed: %v", err)
+	}
+	if err := retry(current.ReceiptKey); !errors.Is(err, ErrTaskConflict) {
+		t.Fatalf("resent acknowledged delivery: %v", err)
+	}
 }

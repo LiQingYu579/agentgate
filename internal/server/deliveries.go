@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"net/http"
 	"strings"
 	"time"
 
@@ -12,6 +13,87 @@ import (
 
 func (s *Server) canRelay(owner int64, task store.Task) bool {
 	return s.cfg.Relay != nil && owner == s.cfg.RelayOwner && task.HostID != nil && *task.HostID == s.cfg.RelayHost
+}
+
+func feedbackMarker(key string) string {
+	return "[AgentGate feedback " + key + "]"
+}
+
+func (s *Server) handleFeedbackDelivery(w http.ResponseWriter, r *http.Request, user *store.User) {
+	id, ok := pathID(w, r)
+	if !ok {
+		return
+	}
+	var req struct {
+		Event  int64  `json:"event"`
+		Action string `json:"action"`
+		Key    string `json:"receipt_key"`
+	}
+	if !readJSON(w, r, &req) {
+		return
+	}
+	ctx, cancel := context.WithTimeout(r.Context(), 8*time.Second)
+	defer cancel()
+	task, err := s.store.GetTask(ctx, user.ID, id)
+	if err != nil {
+		s.writeTaskError(w, err)
+		return
+	}
+	if !s.canRelay(user.ID, task) {
+		writeErr(w, http.StatusForbidden, "当前任务未启用评审意见投递")
+		return
+	}
+	if task.Latest == nil || task.Latest.Kind != "changes_requested" || task.Latest.ID != req.Event {
+		s.writeTaskError(w, store.ErrTaskConflict)
+		return
+	}
+	switch req.Action {
+	case "retry":
+		if err := s.store.RetryFeedback(ctx, user.ID, s.cfg.RelayHost, id, req.Event, req.Key); err != nil {
+			s.writeTaskError(w, err)
+			return
+		}
+	case "check":
+		history, err := s.store.TaskHistory(ctx, user.ID, id)
+		if err != nil {
+			s.writeTaskError(w, err)
+			return
+		}
+		if req.Key == "" || len(history) == 0 || history[0].ID != req.Event || history[0].Delivery == nil ||
+			history[0].Delivery.State != "unknown" || history[0].Delivery.ReceiptKey != req.Key {
+			s.writeTaskError(w, store.ErrTaskConflict)
+			return
+		}
+		thread, err := s.store.FeedbackThread(ctx, user.ID, id)
+		if err != nil {
+			s.writeTaskError(w, err)
+			return
+		}
+		target, err := s.cfg.Relay.Resolve(ctx, task.Lead.Name, task.Lead.Identity)
+		if err != nil || target.Thread != thread {
+			writeErr(w, http.StatusConflict, "请在主做终端接回原对话再核对")
+			return
+		}
+		turn, err := s.cfg.Relay.FindReceipt(ctx, target, feedbackMarker(req.Key))
+		if err != nil {
+			writeErr(w, http.StatusConflict, err.Error())
+			return
+		}
+		job := store.DeliveryJob{ID: req.Event, ReceiptKey: req.Key}
+		updated, err := s.store.SetDelivery(ctx, job, "unknown", "sent", "已从原对话核实", turn)
+		if err != nil {
+			s.writeTaskError(w, err)
+			return
+		}
+		if !updated {
+			s.writeTaskError(w, store.ErrTaskConflict)
+			return
+		}
+	default:
+		writeErr(w, http.StatusBadRequest, "请选择核对或重试")
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]bool{"ok": true})
 }
 
 func (s *Server) RunDeliveries(ctx context.Context) {
@@ -105,6 +187,9 @@ func (s *Server) deliveryPrompt(job store.DeliveryJob, dir string, items []store
 	}
 	message := fmt.Sprintf("AgentGate 评审发回修改。\n被评审的 Git 提交 %s。\n%s先核对仓库和提交，再按意见修改并运行相关测试。报告实际结果和新提交。\n\n评审意见\n%s",
 		job.Revision, repo, job.Note)
+	if job.ReceiptKey != "" {
+		message = feedbackMarker(job.ReceiptKey) + "\n" + message
+	}
 	var pending strings.Builder
 	var firstID int64
 	for _, item := range items {

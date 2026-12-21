@@ -59,7 +59,19 @@ func TestDeliverDistinguishesAcceptedRejectedAndMissingReceipt(t *testing.T) {
 					case "thread/loaded/list":
 						reply["result"] = map[string]any{"data": []string{thread}}
 					case "thread/read":
-						reply["result"] = map[string]any{"thread": map[string]any{"id": thread, "status": map[string]string{"type": "idle"}}}
+						reply["result"] = map[string]any{"thread": map[string]any{
+							"id": thread, "status": map[string]string{"type": "idle"},
+							"turns": []any{map[string]any{
+								"id": "other-turn", "items": []any{
+									map[string]any{"type": "toolResult", "content": "unrelated"},
+									map[string]any{"type": "agentMessage", "content": []any{map[string]string{"type": "text", "text": "marker\nreview"}}},
+								},
+							}, map[string]any{
+								"id": "current-turn", "items": []any{map[string]any{
+									"type": "userMessage", "content": []any{map[string]string{"type": "text", "text": "marker\nreview"}},
+								}},
+							}},
+						}}
 					case "turn/start":
 						starts.Add(1)
 						if scenario.response == "disconnect" {
@@ -89,6 +101,16 @@ func TestDeliverDistinguishesAcceptedRejectedAndMissingReceipt(t *testing.T) {
 			})
 			if got != scenario.want || (got == "sent") != (turn == "current-turn") || claims != 1 || starts.Load() != 1 {
 				t.Fatalf("state=%s turn=%q claims=%d starts=%d", got, turn, claims, starts.Load())
+			}
+			if got == "unknown" {
+				target := Target{Thread: thread, socket: path}
+				if _, err := (Local{}).FindReceipt(ctx, target, "mark"); err == nil {
+					t.Fatal("partial delivery marker matched")
+				}
+				found, err := (Local{}).FindReceipt(ctx, target, "marker")
+				if err != nil || found != "current-turn" || starts.Load() != 1 {
+					t.Fatalf("receipt readback: turn=%q err=%v starts=%d", found, err, starts.Load())
+				}
 			}
 		})
 	}

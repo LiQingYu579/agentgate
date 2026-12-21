@@ -82,24 +82,28 @@ CREATE UNIQUE INDEX IF NOT EXISTS task_handoffs_active ON task_handoffs(task_id)
 
 var ErrTaskConflict = errors.New("task state changed or invalid transition")
 
-// Older installations have recorded results but no worker timestamps.
-func migrateTaskTiming(db *sql.DB) error {
+func migrateTaskColumns(db *sql.DB) error {
 	tx, err := db.Begin()
 	if err != nil {
 		return err
 	}
 	defer tx.Rollback()
-	for _, table := range []string{"task_handoffs", "task_reviews"} {
-		for _, column := range []string{"queued_at", "started_at", "finished_at"} {
-			if table == "task_reviews" && column == "queued_at" {
-				continue // The submission event already records when review was queued.
-			}
+	for table, columns := range map[string][]string{
+		"task_handoffs":   {"queued_at", "started_at", "finished_at"},
+		"task_reviews":    {"started_at", "finished_at"},
+		"task_deliveries": {"receipt_key"},
+	} {
+		for _, column := range columns {
 			var exists bool
 			if err := tx.QueryRow("SELECT EXISTS (SELECT 1 FROM pragma_table_info(?) WHERE name = ?)", table, column).Scan(&exists); err != nil {
 				return err
 			}
 			if !exists {
-				if _, err := tx.Exec("ALTER TABLE " + table + " ADD COLUMN " + column + " INTEGER NOT NULL DEFAULT 0"); err != nil {
+				definition := " INTEGER NOT NULL DEFAULT 0"
+				if column == "receipt_key" {
+					definition = " TEXT NOT NULL DEFAULT ''"
+				}
+				if _, err := tx.Exec("ALTER TABLE " + table + " ADD COLUMN " + column + definition); err != nil {
 					return err
 				}
 			}
@@ -243,7 +247,7 @@ func (s *Store) GetTask(ctx context.Context, owner, id int64) (Task, error) {
 func (s *Store) TaskHistory(ctx context.Context, owner, id int64) ([]TaskEvent, error) {
 	rows, err := s.db.QueryContext(ctx, `
 		SELECT e.id, e.kind, e.revision, e.note, e.created_at, r.state, r.result, r.commands, r.error,
-			r.started_at, r.finished_at, d.state, d.detail, d.turn, d.checked_at FROM task_events e
+			r.started_at, r.finished_at, d.state, d.detail, d.turn, d.checked_at, COALESCE(d.receipt_key,'') FROM task_events e
 		JOIN tasks t ON t.id = e.task_id LEFT JOIN task_reviews r ON r.submission_id = e.id
 		LEFT JOIN task_deliveries d ON d.event_id = e.id
 		WHERE t.user_id = ? AND t.id = ? ORDER BY e.id DESC`, owner, id)
@@ -256,9 +260,10 @@ func (s *Store) TaskHistory(ctx context.Context, owner, id int64) ([]TaskEvent, 
 		var event TaskEvent
 		var state, result, commands, message sql.NullString
 		var deliveryState, detail, turn sql.NullString
+		var receiptKey string
 		var started, finished, checked sql.NullInt64
 		if err := rows.Scan(&event.ID, &event.Kind, &event.Revision, &event.Note, &event.CreatedAt,
-			&state, &result, &commands, &message, &started, &finished, &deliveryState, &detail, &turn, &checked); err != nil {
+			&state, &result, &commands, &message, &started, &finished, &deliveryState, &detail, &turn, &checked, &receiptKey); err != nil {
 			return nil, err
 		}
 		if state.Valid {
@@ -270,7 +275,7 @@ func (s *Store) TaskHistory(ctx context.Context, owner, id int64) ([]TaskEvent, 
 			event.Review = &review
 		}
 		if deliveryState.Valid {
-			event.Delivery = &TaskDelivery{State: deliveryState.String, Detail: detail.String, Turn: turn.String, CheckedAt: checked.Int64}
+			event.Delivery = &TaskDelivery{State: deliveryState.String, Detail: detail.String, Turn: turn.String, CheckedAt: checked.Int64, ReceiptKey: receiptKey}
 		}
 		events = append(events, event)
 	}
@@ -326,18 +331,8 @@ func appendTaskEvent(ctx context.Context, tx *sql.Tx, owner, id, after int64, ev
 			}
 		}
 		if previous.ID != 0 {
-			var state string
-			err := tx.QueryRowContext(ctx, "SELECT state FROM task_deliveries WHERE event_id = ?", previous.ID).Scan(&state)
-			if err != nil && !errors.Is(err, sql.ErrNoRows) {
+			if err := endPendingFeedback(ctx, tx, previous.ID); err != nil {
 				return TaskEvent{}, err
-			}
-			if state == "sending" {
-				return TaskEvent{}, ErrTaskConflict
-			}
-			if state == "pending" {
-				if _, err := tx.ExecContext(ctx, "UPDATE task_deliveries SET state = 'superseded', detail = '' WHERE event_id = ?", previous.ID); err != nil {
-					return TaskEvent{}, err
-				}
 			}
 		}
 	case "changes_requested", "approved":
@@ -374,11 +369,12 @@ func appendTaskEvent(ctx context.Context, tx *sql.Tx, owner, id, after int64, ev
 		event.Review = &TaskReview{State: "queued"}
 	}
 	if thread != "" {
-		if _, err := tx.ExecContext(ctx, "INSERT INTO task_deliveries(event_id, thread, state) VALUES (?, ?, 'pending')",
-			event.ID, thread); err != nil {
+		event.Delivery = &TaskDelivery{State: "pending"}
+		if err := tx.QueryRowContext(ctx, `INSERT INTO task_deliveries(event_id, thread, state, receipt_key)
+			VALUES (?, ?, 'pending', lower(hex(randomblob(16)))) RETURNING receipt_key`,
+			event.ID, thread).Scan(&event.Delivery.ReceiptKey); err != nil {
 			return TaskEvent{}, err
 		}
-		event.Delivery = &TaskDelivery{State: "pending"}
 	}
 	return event, nil
 }

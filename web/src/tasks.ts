@@ -308,7 +308,7 @@ function handoffForm(task: TaskDetail, guard: Guard, refresh: () => Promise<void
       submitting = false
       buttons.forEach((button) => { button.disabled = false })
       if (value === 'deliver' && error instanceof ApiError && error.status === 409) {
-        showError(err, '无法通知主做。请核对当前提交号，再点「发回修改」保存意见，随后手动转达。')
+        showError(err, '请刷新并核对交接记录。若意见尚未保存且仍是同一提交，可点「发回修改」保存后手动转达。')
       } else {
         showError(err, error)
       }
@@ -316,6 +316,7 @@ function handoffForm(task: TaskDetail, guard: Guard, refresh: () => Promise<void
   })
   return {
     element: form,
+    hasDraft: () => !submitting && Boolean(note.value.trim() || rev.value.trim() || comments.length || hasPendingLineNote()),
     addComment(comment: ReviewComment) {
       if (!reviewing || !form.isConnected || submitting) return '当前评审不可编辑，请刷新后核对。'
       if (comments.length >= 12) return '每轮最多提交 12 条逐行意见。'
@@ -381,10 +382,40 @@ function reviewResult(review: TaskReview, id: number) {
 
 function deliveryStatus(delivery: NonNullable<TaskEvent['delivery']>) {
   const label = {
-    pending: '待发送', sending: '正在发送', sent: '已送达主做 Codex',
+    pending: '待发送', sending: '正在发送', sent: '主做 Codex 已接收',
     failed: '发送失败', unknown: '送达状态待确认', superseded: '已由新提交结束投递',
   }[delivery.state]
-  return delivery.detail ? `${label} · ${delivery.detail}` : label
+  const receipt = delivery.turn ? ` · 回合 ${delivery.turn.slice(0, 8)}` : ''
+  return label + receipt + (delivery.detail ? ` · ${delivery.detail}` : '')
+}
+
+function feedbackProgress(task: TaskDetail, attempt: TaskHandoff | undefined, guard: Guard, refresh: () => Promise<void>) {
+  const event = task.latest
+  if (event?.kind !== 'changes_requested') return null
+  const delivery = event.delivery
+  if (!delivery) return h('p', { class: 'hint' }, '意见已保存，请手动转达给主做。')
+  const key = delivery.receipt_key ?? ''
+  const retry = delivery.state === 'failed'
+  const check = delivery.state === 'unknown' && key !== ''
+  const error = errorLine()
+  const controls = task.can_relay && !attempt && (retry || check)
+    ? h('button', { class: 'small secondary', type: 'button', onclick: async () => {
+      controls!.disabled = true
+      error.hidden = true
+      try {
+        await guard(api.feedbackDelivery(task.id, event.id, key, retry ? 'retry' : 'check'))
+        await refresh()
+      } catch (err) {
+        showError(error, err)
+        await refresh()
+      } finally {
+        controls!.disabled = false
+      }
+    } }, retry ? '重试投递' : '核对原对话回执') : null
+  return h('div', { class: 'task-note' },
+    h('p', { class: 'hint', role: 'status' }, '意见已保存 · ', deliveryStatus(delivery)),
+    delivery.state === 'unknown' ? h('p', { class: 'hint' }, '请核对原对话，避免重复返工。') : null,
+    controls, error)
 }
 
 function historyRow(event: TaskEvent, current: boolean, diffFor: (id: number) => HTMLElement, items: ReviewItem[]) {
@@ -515,6 +546,7 @@ function taskProgress(task: TaskDetail, attempt?: TaskHandoff, submission?: Task
     timing('独立评审', review?.started_at, review?.finished_at, review?.state === 'running'),
   ].filter((node) => node !== null)
   const status = attempt && (active || attempt.state === 'failed') ? handoffText[attempt.state] :
+    waiting && returned ? (delivery?.state === 'sent' ? '等主做修改' : '评审意见已保存') :
     waiting && delivery && delivery.state !== 'sent' && delivery.state !== 'superseded' ? deliveryStatus(delivery) :
     latest ? stage(task) : dispatch?.state === 'sent' ? '等主做交付' :
       task.can_dispatch ? '等你派工' : '等主做提交'
@@ -522,6 +554,8 @@ function taskProgress(task: TaskDetail, attempt?: TaskHandoff, submission?: Task
   return h('div', { class: 'task-status' },
     h('h2', { role: 'status' }, status),
     revision ? h('p', { class: 'task-revision' }, h('code', {}, revision)) : null,
+    returned && submission ? h('p', { class: 'hint' }, '返工已交付 · 上一版 ', h('code', {}, returned.revision.slice(0, 12)),
+      returned.delivery?.turn ? ` · 主做回合 ${returned.delivery.turn.slice(0, 8)}` : '') : null,
     stages.length ? h('div', { class: 'task-timings', 'aria-label': '各阶段耗时' }, ...stages) : null,
     attempt?.error ? h('p', { class: 'error' }, attempt.error) : null)
 }
@@ -551,7 +585,7 @@ export function taskDetailView(id: number, guard: Guard) {
     return panel.element
   }
   const stale = h('p', { class: 'error', role: 'status', hidden: true }, '暂未获取最新状态，正在重试。')
-  const refresh = async () => {
+  const refresh = async (background = false) => {
     if (loading) {
       refreshRequested = true
       return
@@ -559,8 +593,21 @@ export function taskDetailView(id: number, guard: Guard) {
     loading = true
     clearTimeout(timer)
     try {
+      const schedule = (delay: number) => {
+        timer = setTimeout(() => { if (root.isConnected) void refresh(true) }, delay)
+      }
+      if (background && document.hidden) {
+        schedule(3000)
+        return
+      }
       const task = await guard(api.task(id))
       const latest = task.latest
+      if (background && lastRound !== (latest?.id ?? 0) && manualForm?.hasDraft()) {
+        stale.textContent = '其他设备已更新任务。请先复制未提交的意见，再点「刷新」查看新进度。'
+        stale.hidden = false
+        schedule(5000)
+        return
+      }
       const submission = latest?.kind === 'submit' ? latest : latest?.kind === 'approved'
         ? task.history.find((entry) => entry.kind === 'submit' && entry.revision === latest.revision) : undefined
       const attempt = task.handoffs?.find((job) => submission
@@ -569,10 +616,12 @@ export function taskDetailView(id: number, guard: Guard) {
       const active = attempt?.state === 'running' || attempt?.state === 'queued'
       const dispatch = task.dispatches?.[0]
       const shouldPoll = task.handoff_command || active || reviewPending(latest?.review) ||
-        latest?.delivery?.state === 'pending' || latest?.delivery?.state === 'sending' ||
+        latest?.delivery?.state === 'pending' || latest?.delivery?.state === 'sending' || latest?.delivery?.state === 'sent' || latest?.delivery?.state === 'unknown' ||
         dispatch?.state === 'pending' || dispatch?.state === 'sending'
       if (shouldPoll) {
-        timer = setTimeout(() => { if (root.isConnected) void refresh() }, 3000)
+        schedule(3000)
+      } else if (latest?.kind === 'submit' || latest?.kind === 'changes_requested') {
+        schedule(5000)
       }
       stale.hidden = true
       const key = JSON.stringify(task)
@@ -597,6 +646,7 @@ export function taskDetailView(id: number, guard: Guard) {
       const sections = [header, stale,
         h('section', { class: 'card task-current', 'aria-label': '任务进度' },
           taskProgress(task, attempt, submission),
+          feedbackProgress(task, attempt, guard, refresh),
           worktreeDetails(task),
           dispatchSection(task, guard, refresh),
           commandResults(attempt?.commands, '交付检查及退出码', `check-${attempt?.id}`),
@@ -633,8 +683,9 @@ export function taskDetailView(id: number, guard: Guard) {
     } catch (error) {
       // A transient polling failure should not replace a visible form or draft.
       if (rendered) {
+        stale.textContent = '暂未获取最新状态，正在重试。'
         stale.hidden = false
-        timer = setTimeout(() => { if (root.isConnected) void refresh() }, 6000)
+        timer = setTimeout(() => { if (root.isConnected) void refresh(true) }, 6000)
         return
       }
       const line = errorLine()
