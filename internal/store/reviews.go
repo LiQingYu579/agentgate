@@ -32,6 +32,7 @@ func decodeReview(state, result, commands, message string) (TaskReview, error) {
 }
 
 type ReviewJob struct {
+	Repo                                   string
 	Requirement, PriorFeedback             string
 	ReviewAgent, ReviewModel, ReviewEffort string
 	TaskID                                 int64
@@ -44,20 +45,22 @@ type ReviewJob struct {
 
 // ResetInterruptedReviews preserves which submissions were interrupted. It does
 // not automatically spend another model call on an already started review.
-func (s *Store) ResetInterruptedReviews(ctx context.Context, owner int64, repo string) error {
+func (s *Store) ResetInterruptedReviews(ctx context.Context, owner int64, repos ...string) error {
+	paths, _ := json.Marshal(repos)
 	_, err := s.db.ExecContext(ctx, `UPDATE task_reviews SET state = 'failed', error = '上次评审中断，仍可手动评审。', finished_at = ?
-		WHERE (state = 'running' OR (state = 'queued' AND repo <> ?)) AND submission_id IN (
-			SELECT e.id FROM task_events e JOIN tasks t ON t.id = e.task_id WHERE t.user_id = ?)`, time.Now().Unix(), repo, owner)
+		WHERE (state = 'running' OR (state = 'queued' AND repo NOT IN (SELECT value FROM json_each(?)))) AND submission_id IN (
+			SELECT e.id FROM task_events e JOIN tasks t ON t.id = e.task_id WHERE t.user_id = ?)`, time.Now().Unix(), string(paths), owner)
 	return err
 }
 
-func (s *Store) ClaimReview(ctx context.Context, owner int64, repo string) (ReviewJob, error) {
+func (s *Store) ClaimReview(ctx context.Context, owner int64, repos ...string) (ReviewJob, error) {
+	paths, _ := json.Marshal(repos)
 	var job ReviewJob
 	err := s.db.QueryRowContext(ctx, `UPDATE task_reviews SET state = 'running', started_at = ? WHERE submission_id = (
 		SELECT r.submission_id FROM task_reviews r JOIN task_events e ON e.id = r.submission_id
-		JOIN tasks t ON t.id = e.task_id WHERE t.user_id = ? AND r.repo = ? AND r.state = 'queued'
+		JOIN tasks t ON t.id = e.task_id WHERE t.user_id = ? AND r.repo IN (SELECT value FROM json_each(?)) AND r.state = 'queued'
 		ORDER BY r.submission_id LIMIT 1
-	) RETURNING submission_id, (SELECT task_id FROM task_events WHERE id = submission_id),
+	) RETURNING repo, submission_id, (SELECT task_id FROM task_events WHERE id = submission_id),
 		(SELECT revision FROM task_events WHERE id = submission_id),
 		(SELECT t.title FROM tasks t JOIN task_events e ON e.task_id = t.id WHERE e.id = submission_id),
 		(SELECT note FROM task_events WHERE id = submission_id),
@@ -67,7 +70,7 @@ func (s *Store) ClaimReview(ctx context.Context, owner int64, repo string) (Revi
 		COALESCE((SELECT l.review_model FROM task_launches l JOIN task_events e ON e.task_id=l.task_id WHERE e.id=submission_id),''),
 		COALESCE((SELECT l.review_effort FROM task_launches l JOIN task_events e ON e.task_id=l.task_id WHERE e.id=submission_id),''),
         COALESCE((SELECT d.note FROM task_dispatches d JOIN task_events e ON e.task_id=d.task_id WHERE e.id=submission_id AND d.state='sent'),''),
-        COALESCE((SELECT p.note FROM task_events p JOIN task_events e ON p.task_id=e.task_id WHERE e.id=submission_id AND p.id<e.id AND p.kind='changes_requested' ORDER BY p.id DESC LIMIT 1),'')`, time.Now().Unix(), owner, repo).Scan(&job.SubmissionID, &job.TaskID, &job.Revision, &job.Title, &job.Note, &job.Base, &job.ReviewAgent, &job.ReviewModel, &job.ReviewEffort, &job.Requirement, &job.PriorFeedback)
+        COALESCE((SELECT p.note FROM task_events p JOIN task_events e ON p.task_id=e.task_id WHERE e.id=submission_id AND p.id<e.id AND p.kind='changes_requested' ORDER BY p.id DESC LIMIT 1),'')`, time.Now().Unix(), owner, string(paths)).Scan(&job.Repo, &job.SubmissionID, &job.TaskID, &job.Revision, &job.Title, &job.Note, &job.Base, &job.ReviewAgent, &job.ReviewModel, &job.ReviewEffort, &job.Requirement, &job.PriorFeedback)
 	if errors.Is(err, sql.ErrNoRows) {
 		return ReviewJob{}, ErrNotFound
 	}

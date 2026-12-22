@@ -16,7 +16,7 @@ export function launchForm(host: Host, guard: Guard, go: (hash: string) => void)
       mount(root, h('p', { class: 'error' }, String(error)), h('button', { type: 'button', onclick: load }, '重试'))
     }
   }
-  function render({ project, models, history, claude_review }: LeadOptions) {
+  function render({ project, projects, models, history, claude_review }: LeadOptions) {
     const model = h('select', { required: true }, ...(models ?? []).map(m =>
       h('option', { value: m.model, selected: m.isDefault }, m.model)))
     const effort = h('select', { required: true })
@@ -68,16 +68,22 @@ export function launchForm(host: Host, guard: Guard, go: (hash: string) => void)
     const original = h('a', { class: 'task-link', hidden: true }, '打开原任务')
     const hint = h('p', { class: 'hint' })
     const submit = h('button', { type: 'submit' })
+    const projectInput = h('select', { required: true },
+      ...(projects ?? []).map(p => h('option', { value: p.id }, p.name)))
+    const target = h('select', { required: true })
+    const base = h('small', { class: 'hint', role: 'status' })
+    const selectedProject = () => projects?.find(p => p.id === projectInput.value)
+    const selectedBranch = () => selectedProject()?.branches.find(b => b.name === target.value)
     const select = () => {
       original.hidden = !Number(source.value)
       original.href = `#/tasks/${Number(source.value)}`
       submit.textContent = original.hidden ? '新开独立主做' : '沿用对话新建任务'
       hint.textContent = original.hidden ? '创建后填写需求。主做在独立目录工作，交付后按下方设置评审。'
-        : '复制这段对话的上下文。代码从当前项目版本开始，原任务的改动不会复制过来。'
+        : '复制这段对话的上下文。代码从所选分支的起点开始，原任务的改动不会复制过来。'
     }
     const filter = () => {
       const q = search.value.trim().toLowerCase()
-      const matches = history.filter(item => `#${item.id} ${item.title}`.toLowerCase().includes(q))
+      const matches = (projects ? selectedProject()?.history ?? [] : history).filter(item => `#${item.id} ${item.title}`.toLowerCase().includes(q))
       mount(source, h('option', { value: '0' }, '使用全新对话'),
         ...matches.map(item => h('option', { value: String(item.id) }, `#${item.id} · ${item.title}`)))
       select()
@@ -85,11 +91,26 @@ export function launchForm(host: Host, guard: Guard, go: (hash: string) => void)
     }
     search.addEventListener('input', filter)
     source.addEventListener('change', select)
-    filter()
+    const updateBranch = () => {
+      const branch = selectedBranch()
+      submit.disabled = !!projects && !branch
+      base.textContent = branch ? `起点 ${branch.head.slice(0, 12)} · 新任务在独立分支工作，不会直接改动 ${branch.name}。`
+        : '没有可用的本地目标分支，请检查项目或切换到其他项目。'
+    }
+    const updateProject = () => {
+      search.value = ''
+      mount(target, ...(selectedProject()?.branches ?? []).map(b => h('option', { value: b.name }, b.name)))
+      updateBranch()
+      filter()
+    }
+    projectInput.addEventListener('change', updateProject)
+    target.addEventListener('change', updateBranch)
+    updateProject()
     const error = h('p', { class: 'error', role: 'alert', hidden: true })
     const form = h('form', { class: 'task-form' },
-      h('strong', {}, `当前项目 · ${project}（${host.name}）`),
-      history.length ? field('搜索历史任务', search) : null,
+      ...(projects ? [field('项目', projectInput), field('目标分支', target), base]
+        : [h('strong', {}, `当前项目 · ${project}（${host.name}）`)]),
+      (projects ? projects.some(p => p.history.length) : history.length) ? field('搜索历史任务', search) : null,
       field('主做对话', source), original, hint,
       ...(models?.length ? [field('任务名称', title),
         h('div', { class: 'launch-options' }, field('主做模型', model), field('推理强度', effort)),
@@ -107,12 +128,15 @@ export function launchForm(host: Host, guard: Guard, go: (hash: string) => void)
       const review = reviewer.value === 'manual' || reviewer.value === 'claude'
         ? { review_agent: reviewer.value as 'manual' | 'claude' }
         : reviewModel.value ? { review_agent: 'codex' as const, review_model: reviewModel.value, review_effort: reviewEffort.value } : {}
-      const data = { ...review, ...(Number(limit.value) ? { rework_limit: Number(limit.value) } : {}), title: title.value.trim(), model: model.value, effort: effort.value, source: Number(source.value) }
+      const branch = selectedBranch()
+      if (projects && !branch) return
+      const selection = branch ? { project_id: projectInput.value, target: branch.name, base: branch.head } : {}
+      const data = { ...selection, ...review, ...(Number(limit.value) ? { rework_limit: Number(limit.value) } : {}), title: title.value.trim(), model: model.value, effort: effort.value, source: Number(source.value) }
       if (last !== JSON.stringify(data)) {
         key = Array.from(crypto.getRandomValues(new Uint8Array(16)), b => b.toString(16).padStart(2, '0')).join('')
         last = JSON.stringify(data)
       }
-      const inputs = [title, model, effort, search, source, reviewer, reviewModel, reviewEffort, limit, submit]
+      const inputs = [projectInput, target, title, model, effort, search, source, reviewer, reviewModel, reviewEffort, limit, submit]
       inputs.forEach(input => { input.disabled = true })
       error.hidden = true
       submit.textContent = '正在准备独立工作目录…'

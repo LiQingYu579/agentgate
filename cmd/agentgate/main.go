@@ -146,7 +146,12 @@ func run() error {
 		keyDerivation.Write([]byte("agentgate-handoff-v1"))
 		handoffKey = keyDerivation.Sum(nil)
 	}
+	projects, err := server.ParseProjects(os.Getenv("AG_PROJECTS"), reviewer, handoffPlan)
+	if err != nil {
+		return err
+	}
 	srv := server.New(server.Config{
+		Projects:      projects,
 		Store:         st,
 		Vault:         v,
 		Static:        web.Dist(),

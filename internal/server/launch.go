@@ -6,7 +6,6 @@ import (
 	"encoding/hex"
 	"errors"
 	"net/http"
-	"path/filepath"
 	"regexp"
 	"slices"
 	"strings"
@@ -44,14 +43,27 @@ func (s *Server) handleLeadOptions(w http.ResponseWriter, r *http.Request, u *st
 	}
 	ctx, cancel := context.WithTimeout(r.Context(), 20*time.Second)
 	defer cancel()
-	repo := s.cfg.Reviewer.Repo
-	history, err := s.store.LeadHistory(ctx, u.ID, host.ID, repo)
-	if err != nil {
-		s.internalError(w, err)
-		return
+	type option struct {
+		ID       string              `json:"id"`
+		Name     string              `json:"name"`
+		History  []store.LeadHistory `json:"history"`
+		Branches []review.Branch     `json:"branches"`
+	}
+	var options []option
+	for _, p := range s.projects() {
+		history, err := s.store.LeadHistory(ctx, u.ID, host.ID, p.Runner.Repo)
+		if err != nil {
+			s.internalError(w, err)
+			return
+		}
+		branches, err := p.Runner.Branches(ctx)
+		if err != nil {
+			branches = []review.Branch{}
+		}
+		options = append(options, option{p.id(), p.Name, history, branches})
 	}
 	models, _ := s.cfg.Reviewer.Models(ctx)
-	writeJSON(w, 200, map[string]any{"project": filepath.Base(repo), "claude_review": review.ClaudeAvailable(), "models": models, "history": history})
+	writeJSON(w, 200, map[string]any{"projects": options, "project": options[0].Name, "claude_review": review.ClaudeAvailable(), "models": models, "history": options[0].History})
 }
 
 func validModel(models []review.Model, l store.Launch) bool {
@@ -87,6 +99,7 @@ func (s *Server) handleLaunch(w http.ResponseWriter, r *http.Request, u *store.U
 	}
 	var req struct {
 		store.Launch
+		LaunchSelection
 		Title string `json:"title"`
 	}
 	if !readJSON(w, r, &req) {
@@ -95,6 +108,11 @@ func (s *Server) handleLaunch(w http.ResponseWriter, r *http.Request, u *store.U
 	req.Title = strings.TrimSpace(req.Title)
 	if req.Title == "" || utf8.RuneCountInString(req.Title) > 120 || !launchKey.MatchString(req.Key) || req.Source < 0 {
 		writeErr(w, 400, "请核对任务名称和启动参数")
+		return
+	}
+	runner := s.selectedRunner(req.LaunchSelection)
+	if runner == nil {
+		writeErr(w, 409, "项目或目标分支不可用，请重新选择")
 		return
 	}
 	s.launchMu.Lock()
@@ -107,7 +125,7 @@ func (s *Server) handleLaunch(w http.ResponseWriter, r *http.Request, u *store.U
 		return
 	}
 	if task.ID != 0 {
-		if original != req.Launch || task.HostID == nil || *task.HostID != host.ID || task.Title != req.Title || task.Workspace == nil || !s.repositoryMatches(task.Workspace) {
+		if original != req.Launch || s.selection(task.Workspace) != req.LaunchSelection || task.Workspace == nil || task.Workspace.Repo != runner.Repo || task.HostID == nil || *task.HostID != host.ID || task.Title != req.Title || !s.repositoryMatches(task.Workspace) {
 			writeErr(w, 409, "启动请求与已有任务不符，请刷新任务列表")
 			return
 		}
@@ -116,7 +134,6 @@ func (s *Server) handleLaunch(w http.ResponseWriter, r *http.Request, u *store.U
 			return
 		}
 	}
-	runner := s.cfg.Reviewer
 	source := ""
 	if req.Source != 0 {
 		history, err := s.store.LeadHistory(ctx, u.ID, host.ID, runner.Repo)
@@ -158,7 +175,7 @@ func (s *Server) handleLaunch(w http.ResponseWriter, r *http.Request, u *store.U
 		return
 	}
 	if task.ID == 0 {
-		base, err := runner.BaseRevision(ctx)
+		base, err := req.LaunchSelection.startCommit(ctx, runner)
 		if err != nil {
 			writeErr(w, 409, err.Error())
 			return
@@ -169,7 +186,7 @@ func (s *Server) handleLaunch(w http.ResponseWriter, r *http.Request, u *store.U
 			return
 		}
 		task.Lead.Name = "ag-" + hex.EncodeToString(nonce[:])
-		task.Workspace = &store.TaskWorkspace{Repo: runner.Repo, Base: base}
+		task.Workspace = &store.TaskWorkspace{Repo: runner.Repo, Base: base, Target: req.Target}
 		task.ID, err = s.store.CreateTaskWithLaunch(ctx, u.ID, host.ID, req.Title, task.Lead, store.TaskSession{}, task.Workspace, &req.Launch)
 		if err != nil {
 			s.writeTaskError(w, err)

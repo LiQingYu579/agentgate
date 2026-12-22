@@ -65,6 +65,7 @@ type Config struct {
 	Relay         LeadAgent
 	RelayOwner    int64
 	RelayHost     int64
+	Projects      []Project
 	HandoffPlan   *review.CheckPlan
 	HandoffSocket string
 	HandoffBinary string
@@ -141,6 +142,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("GET /api/tasks/{id}/chat", s.requireUser(s.handleChat))
 	mux.HandleFunc("POST /api/tasks/{id}/chat", s.requireUser(s.handleChat))
 	mux.HandleFunc("POST /api/tasks/{id}/feedback-delivery", s.requireUser(s.handleFeedbackDelivery))
+	mux.HandleFunc("POST /api/tasks/{id}/merge-preview", s.requireUser(s.handleMergePreview))
 	mux.HandleFunc("POST /api/tasks/{id}/worktree", s.requireUser(s.handlePrepareWorktree))
 	mux.HandleFunc("GET /api/push/config", s.requireUser(s.handlePushConfig))
 	mux.HandleFunc("PUT /api/push/device", s.requireUser(s.handlePushDevice))

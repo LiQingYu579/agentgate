@@ -22,7 +22,10 @@ func (s *Server) validateReviewComments(ctx context.Context, owner, task, submis
 		return err
 	}
 	runner := s.cfg.Reviewer
-	if runner == nil || owner != s.cfg.ReviewOwner || (change.Repo != "" && change.Repo != runner.Repo) {
+	if change.Repo != "" {
+		runner = s.repoProject(change.Repo).Runner
+	}
+	if runner == nil || owner != s.cfg.ReviewOwner {
 		return errors.New("这次交付没有可访问的评审仓库")
 	}
 	base := change.Base

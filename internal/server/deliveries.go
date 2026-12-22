@@ -128,16 +128,17 @@ func (s *Server) deliver(ctx context.Context, job store.DeliveryJob) {
 	if workspace != nil {
 		dir = workspace.Directory
 	}
+	runner := s.taskRunner(job.Workspace)
 	if job.Automatic && workspace == nil {
 		state, detail = "failed", "无法核对自动返工目录，请人工检查"
-	} else if job.Dispatch && (s.cfg.HandoffPlan == nil || s.cfg.Reviewer == nil || job.Repo != s.cfg.Reviewer.Repo) {
+	} else if job.Dispatch && (s.cfg.HandoffPlan == nil || runner == nil || job.Repo != runner.Repo) {
 		state, detail = "failed", "派工仓库配置已变化，请核对任务后重新派工"
 	} else if workspace != nil {
 		if !s.repositoryMatches(job.Workspace) || s.cfg.HandoffPlan == nil {
 			state, detail = "failed", "原任务的独立工作目录配置不可用"
-		} else if head, err := s.cfg.Reviewer.WorktreeHead(deadline, dir, workspace.Branch, workspace.Base); err != nil {
+		} else if head, err := runner.WorktreeHead(deadline, dir, workspace.Branch, workspace.Base); err != nil {
 			state, detail = "failed", err.Error()
-		} else if job.Automatic && (head != job.Revision || !s.cfg.Reviewer.CleanWorktree(deadline, dir)) {
+		} else if job.Automatic && (head != job.Revision || !runner.CleanWorktree(deadline, dir)) {
 			state, detail = "failed", "工作目录已变化或无法核对，请人工确认后再处理"
 		}
 	}

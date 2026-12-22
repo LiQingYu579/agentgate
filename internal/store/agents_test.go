@@ -24,7 +24,7 @@ func TestReviewerPersistsAcrossHandoffs(t *testing.T) {
 			l.ReviewModel = "other"
 			l.ReviewEffort = "high"
 		}
-		id, err := s.CreateTaskWithLaunch(ctx, owner, host, "demo", TaskSession{Name: "lead", Identity: "1"}, TaskSession{}, &TaskWorkspace{Repo: repo, Base: "base"}, &l)
+		id, err := s.CreateTaskWithLaunch(ctx, owner, host, "demo", TaskSession{Name: "lead", Identity: "1"}, TaskSession{}, &TaskWorkspace{Repo: repo, Base: "base", Target: "dev"}, &l)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -39,20 +39,32 @@ func TestReviewerPersistsAcrossHandoffs(t *testing.T) {
 			if _, err = s.QueueHandoff(ctx, owner, host, id, after, repo, rev); err != nil {
 				t.Fatal(err)
 			}
-			h, err := s.ClaimHandoff(ctx, owner, host, repo)
+			if err = s.ResetInterruptedHandoffs(ctx, owner, host, "/primary", repo); err != nil {
+				t.Fatal(err)
+			}
+			if _, err = s.ClaimHandoff(ctx, owner, host, "/primary"); !errors.Is(err, ErrNotFound) {
+				t.Fatal("wrong project claimed handoff")
+			}
+			h, err := s.ClaimHandoff(ctx, owner, host, "/primary", repo)
+			if h.Repo != repo {
+				t.Fatal("wrong handoff repo", h, err)
+			}
 			if err != nil {
 				t.Fatal(err)
 			}
 			if err = s.FinishHandoff(ctx, owner, host, repo, h, []ReviewCommand{{Command: "test"}}, ""); err != nil {
 				t.Fatal(err)
 			}
-			job, err := s.ClaimReview(ctx, owner, repo)
+			if err = s.ResetInterruptedReviews(ctx, owner, "/primary", repo); err != nil {
+				t.Fatal(err)
+			}
+			job, err := s.ClaimReview(ctx, owner, "/primary", repo)
 			if mode == "manual" {
 				if !errors.Is(err, ErrNotFound) {
 					t.Fatal("unexpected review", job, err)
 				}
 			} else {
-				if err != nil || job.Revision != rev || job.ReviewAgent != mode || job.ReviewModel != l.ReviewModel || job.ReviewEffort != l.ReviewEffort {
+				if err != nil || job.Repo != repo || job.Revision != rev || job.ReviewAgent != mode || job.ReviewModel != l.ReviewModel || job.ReviewEffort != l.ReviewEffort {
 					t.Fatal(job, err)
 				}
 				if err = s.FinishReview(ctx, job.SubmissionID, TaskReview{State: "completed", Result: "checked"}); err != nil {
@@ -60,7 +72,7 @@ func TestReviewerPersistsAcrossHandoffs(t *testing.T) {
 				}
 			}
 			task, err := s.GetTask(ctx, owner, id)
-			if err != nil || task.Latest == nil || task.Latest.Revision != rev {
+			if err != nil || task.Workspace == nil || task.Workspace.Target != "dev" || task.Latest == nil || task.Latest.Revision != rev {
 				t.Fatal(task, err)
 			}
 			event, err := s.AppendTaskEvent(ctx, owner, id, task.Latest.ID, TaskEvent{Kind: "changes_requested", Note: "retry"}, "", "")

@@ -30,8 +30,12 @@ func (s *Server) canHandoff(owner int64, task store.Task) bool {
 }
 
 func (s *Server) handoffProof(id, after int64, identity string, workspace *store.TaskWorkspace) []byte {
+	repo := s.cfg.Reviewer.Repo
+	if workspace != nil {
+		repo = workspace.Repo
+	}
 	mac := hmac.New(sha256.New, s.cfg.HandoffKey)
-	fmt.Fprintf(mac, "%d\n%d\n%d\n%d\n%s\n%s", s.cfg.ReviewOwner, s.cfg.RelayHost, id, after, identity, s.cfg.Reviewer.Repo)
+	fmt.Fprintf(mac, "%d\n%d\n%d\n%d\n%s\n%s", s.cfg.ReviewOwner, s.cfg.RelayHost, id, after, identity, repo)
 	if workspace != nil {
 		fmt.Fprintf(mac, "\n%s\n%s", s.taskWorktree(id, workspace).Directory, workspace.Base)
 	}
@@ -110,7 +114,7 @@ func (s *Server) handleHandoff(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	id, err := s.store.QueueHandoff(ctx, s.cfg.ReviewOwner, s.cfg.RelayHost, task.ID, req.After, s.cfg.Reviewer.Repo, req.Revision, req.Responses...)
+	id, err := s.store.QueueHandoff(ctx, s.cfg.ReviewOwner, s.cfg.RelayHost, task.ID, req.After, s.taskRunner(task.Workspace).Repo, req.Revision, req.Responses...)
 	if err != nil {
 		s.writeTaskError(w, err)
 		return
@@ -119,22 +123,23 @@ func (s *Server) handleHandoff(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) RunHandoffs(ctx context.Context) {
-	runner := s.cfg.Reviewer
+	repos := s.repoPaths()
 	owner, host := s.cfg.ReviewOwner, s.cfg.RelayHost
-	if err := s.store.ResetInterruptedHandoffs(ctx, owner, host, runner.Repo); err != nil {
+	if err := s.store.ResetInterruptedHandoffs(ctx, owner, host, repos...); err != nil {
 		s.log.Printf("无法恢复主做自测队列: %v", err)
 		return
 	}
 	tick := time.NewTicker(2 * time.Second)
 	defer tick.Stop()
 	for ctx.Err() == nil {
-		job, err := s.store.ClaimHandoff(ctx, owner, host, runner.Repo)
+		job, err := s.store.ClaimHandoff(ctx, owner, host, repos...)
 		if err == nil {
 			deadline, cancel := context.WithTimeout(ctx, 5*time.Minute)
-			commands, failure := runner.RunChecks(deadline, s.cfg.HandoffPlan, job.Revision)
+			project := s.repoProject(job.Repo)
+			commands, failure := project.Runner.RunChecks(deadline, project.Plan, job.Revision)
 			cancel()
 			save, stop := context.WithTimeout(context.Background(), 5*time.Second)
-			if err := s.store.FinishHandoff(save, owner, host, runner.Repo, job, commands, failure); err != nil {
+			if err := s.store.FinishHandoff(save, owner, host, job.Repo, job, commands, failure); err != nil {
 				s.log.Printf("无法保存主做自测 %d: %v", job.ID, err)
 			}
 			stop()

@@ -31,7 +31,7 @@ func (s *Server) taskWorktree(id int64, workspace *store.TaskWorkspace) *taskWor
 }
 
 func (s *Server) repositoryMatches(workspace *store.TaskWorkspace) bool {
-	return s.cfg.Reviewer != nil && workspace.Repo == s.cfg.Reviewer.Repo && filepath.IsAbs(s.cfg.HandoffSocket)
+	return workspace != nil && s.taskRunner(workspace) != nil && filepath.IsAbs(s.cfg.HandoffSocket)
 }
 
 func (s *Server) prepareTaskWorktree(ctx context.Context, task store.Task) (*taskWorktree, error) {
@@ -41,7 +41,7 @@ func (s *Server) prepareTaskWorktree(ctx context.Context, task store.Task) (*tas
 	s.worktreeMu.Lock()
 	defer s.worktreeMu.Unlock()
 	workspace := s.taskWorktree(task.ID, task.Workspace)
-	if err := s.cfg.Reviewer.PrepareWorktree(ctx, workspace.Directory, workspace.Branch, workspace.Base); err != nil {
+	if err := s.taskRunner(task.Workspace).PrepareWorktree(ctx, workspace.Directory, workspace.Branch, workspace.Base); err != nil {
 		return nil, err
 	}
 	workspace.Ready = true
@@ -59,7 +59,7 @@ func (s *Server) verifyTaskRevision(ctx context.Context, task store.Task, revisi
 		return errors.New("此任务的原 Git 仓库配置不可用")
 	}
 	workspace := s.taskWorktree(task.ID, task.Workspace)
-	head, err := s.cfg.Reviewer.WorktreeHead(ctx, workspace.Directory, workspace.Branch, workspace.Base)
+	head, err := s.taskRunner(task.Workspace).WorktreeHead(ctx, workspace.Directory, workspace.Branch, workspace.Base)
 	if err != nil {
 		return err
 	}

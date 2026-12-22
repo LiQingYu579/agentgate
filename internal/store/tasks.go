@@ -43,7 +43,8 @@ CREATE TABLE IF NOT EXISTS task_chat_sends (
 CREATE TABLE IF NOT EXISTS task_workspaces (
 	task_id INTEGER PRIMARY KEY REFERENCES tasks(id) ON DELETE CASCADE,
 	repo TEXT NOT NULL,
-	base TEXT NOT NULL
+	base TEXT NOT NULL,
+ target TEXT NOT NULL DEFAULT ''
 );
 CREATE TABLE IF NOT EXISTS task_events (
 	id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -113,6 +114,7 @@ func migrateTaskColumns(db *sql.DB) error {
 	}
 	defer tx.Rollback()
 	for table, columns := range map[string][]string{
+		"task_workspaces": {"target"},
 		"task_handoffs":   {"queued_at", "started_at", "finished_at"},
 		"task_reviews":    {"started_at", "finished_at", "verdict", "reason", "return_event"},
 		"task_deliveries": {"receipt_key"},
@@ -125,7 +127,7 @@ func migrateTaskColumns(db *sql.DB) error {
 			}
 			if !exists {
 				definition := " INTEGER NOT NULL DEFAULT 0"
-				if column == "receipt_key" || column == "verdict" || column == "reason" || (table == "task_launches" && column != "rework_limit" && column != "rework_stopped") {
+				if column == "target" || column == "receipt_key" || column == "verdict" || column == "reason" || (table == "task_launches" && column != "rework_limit" && column != "rework_stopped") {
 					definition = " TEXT NOT NULL DEFAULT ''"
 				}
 				if _, err := tx.Exec("ALTER TABLE " + table + " ADD COLUMN " + column + definition); err != nil {
@@ -143,6 +145,8 @@ type TaskSession struct {
 }
 
 type Task struct {
+	Project       string         `json:"project,omitempty"`
+	Target        string         `json:"target,omitempty"`
 	ReworkLimit   int            `json:"rework_limit,omitempty"`
 	ReworkStopped bool           `json:"rework_stopped,omitempty"`
 	ReworkUsed    int            `json:"rework_used,omitempty"`
@@ -163,8 +167,9 @@ type Task struct {
 }
 
 type TaskWorkspace struct {
-	Repo string
-	Base string
+	Target string
+	Repo   string
+	Base   string
 }
 
 type WorkbenchTask struct {
@@ -189,7 +194,7 @@ type TaskEvent struct {
 }
 
 const taskColumns = `t.id, t.title, t.host_id, t.lead_name, t.lead_identity,
-	       t.reviewer_name, t.reviewer_identity, e.id, e.kind, e.revision, e.note, e.created_at, w.repo, w.base,
+	       t.reviewer_name, t.reviewer_identity, e.id, e.kind, e.revision, e.note, e.created_at, w.repo, w.base, COALESCE(w.target,''),
 	       COALESCE(l.model,''),COALESCE(l.effort,''),COALESCE(l.review_agent,''),COALESCE(l.review_model,''),COALESCE(l.review_effort,''),COALESCE(l.rework_limit,0),COALESCE(l.rework_stopped,0),
            (SELECT COUNT(*) FROM task_events re JOIN task_reviews rr ON rr.submission_id=re.id WHERE re.task_id=t.id AND rr.return_event<>0),
 	       COALESCE((SELECT cd.thread FROM task_launches cl JOIN task_dispatches cd ON cd.task_id=cl.task_id
@@ -207,7 +212,7 @@ func scanTask(row interface{ Scan(...any) error }, extra ...any) (Task, error) {
 	var id, created sql.NullInt64
 	var kind, revision, note, repo, base sql.NullString
 	fields := []any{&task.ID, &task.Title, &task.HostID, &task.Lead.Name, &task.Lead.Identity,
-		&task.Reviewer.Name, &task.Reviewer.Identity, &id, &kind, &revision, &note, &created, &repo, &base, &task.LeadModel, &task.LeadEffort, &task.ReviewAgent, &task.ReviewModel, &task.ReviewEffort, &task.ReworkLimit, &task.ReworkStopped, &task.ReworkUsed, &task.ChatThread}
+		&task.Reviewer.Name, &task.Reviewer.Identity, &id, &kind, &revision, &note, &created, &repo, &base, &task.Target, &task.LeadModel, &task.LeadEffort, &task.ReviewAgent, &task.ReviewModel, &task.ReviewEffort, &task.ReworkLimit, &task.ReworkStopped, &task.ReworkUsed, &task.ChatThread}
 	err := row.Scan(append(fields, extra...)...)
 	if errors.Is(err, sql.ErrNoRows) {
 		return Task{}, ErrNotFound
@@ -219,7 +224,7 @@ func scanTask(row interface{ Scan(...any) error }, extra ...any) (Task, error) {
 		task.Latest = &TaskEvent{ID: id.Int64, Kind: kind.String, Revision: revision.String, Note: note.String, CreatedAt: created.Int64}
 	}
 	if repo.Valid {
-		task.Workspace = &TaskWorkspace{Repo: repo.String, Base: base.String}
+		task.Workspace = &TaskWorkspace{Repo: repo.String, Base: base.String, Target: task.Target}
 	}
 	task.Chat = task.ChatThread != "" && task.HostID != nil
 	return task, nil
@@ -251,7 +256,7 @@ func (s *Store) CreateTaskWithLaunch(ctx context.Context, owner, hostID int64, t
 		return 0, err
 	}
 	if workspace != nil {
-		if _, err := tx.ExecContext(ctx, "INSERT INTO task_workspaces(task_id, repo, base) VALUES (?, ?, ?)", id, workspace.Repo, workspace.Base); err != nil {
+		if _, err := tx.ExecContext(ctx, "INSERT INTO task_workspaces(task_id, repo, base, target) VALUES (?, ?, ?, ?)", id, workspace.Repo, workspace.Base, workspace.Target); err != nil {
 			return 0, err
 		}
 	}

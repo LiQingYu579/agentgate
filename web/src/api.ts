@@ -27,7 +27,18 @@ export interface TmuxSession {
 }
 
 export type TaskRole = 'lead' | 'reviewer'
+export interface MergePreview {
+  target: string
+  head: string
+  base: string
+  revision: string
+  moved: boolean
+  dirty: boolean
+  task_dirty: boolean
+  conflicts: string[]
+}
 export interface LeadOptions {
+  projects?: { id: string; name: string; history: LeadOptions['history']; branches: { name: string; head: string }[] }[]
   claude_review?: boolean
   project: string
   models: { model: string; isDefault: boolean; defaultReasoningEffort: string; efforts: string[] }[] | null
@@ -84,6 +95,11 @@ export interface TaskEvent {
   review?: TaskReview
 }
 
+interface LaunchSelection {
+  project_id?: string
+  target?: string
+  base?: string
+}
 interface ReviewChoice {
   rework_limit?: number
   review_agent?: 'codex' | 'manual' | 'claude'
@@ -92,6 +108,8 @@ interface ReviewChoice {
 }
 
 export interface Task extends ReviewChoice {
+  project?: string
+  target?: string
   rework_used?: number
   rework_stopped?: boolean
   lead_model?: string
@@ -130,7 +148,7 @@ export interface TaskDetail extends Task {
   handoff_command?: string
   handoffs?: TaskHandoff[]
   can_dispatch?: boolean
-  pending_launch?: ReviewChoice & { key: string; model: string; effort: string; source: number }
+  pending_launch?: ReviewChoice & LaunchSelection & { key: string; model: string; effort: string; source: number }
   dispatches?: TaskDispatch[]
   worktree?: TaskWorktree
   review_items?: ReviewItem[]
@@ -245,11 +263,13 @@ export const api = {
     request<{resolved: boolean}>('POST', `/api/tasks/${task}/review-items/${item}`, { submission_id: submission, resolved }),
   leadStatus: (id: number) => request<LeadStatus>('GET', `/api/tasks/${id}/lead-status`),
   leadOptions: (id: number) => request<LeadOptions>('GET', `/api/hosts/${id}/lead-options`),
-  launch: (id: number, data: ReviewChoice & { title: string; key: string; model: string; effort: string; source: number }) =>
+  launch: (id: number, data: ReviewChoice & LaunchSelection & { title: string; key: string; model: string; effort: string; source: number }) =>
     request<{ id: number }>('POST', `/api/hosts/${id}/launch`, data),
   dispatchTask: (id: number, note: string, thread: string) => request<{ id: number }>('POST', `/api/tasks/${id}/dispatch`, { note, thread }),
   feedbackDelivery: (id: number, event: number, key: string, action: 'retry' | 'check') =>
     request<{ ok: boolean }>('POST', `/api/tasks/${id}/feedback-delivery`, { event, receipt_key: key, action }),
+  mergePreview: (id: number, event: number, revision: string) =>
+    request<MergePreview>('POST', `/api/tasks/${id}/merge-preview`, { event, revision }),
   prepareWorktree: (id: number) => request<TaskWorktree>('POST', `/api/tasks/${id}/worktree`),
   createTask: (data: { title: string; host_id: number; lead: TaskSession; reviewer?: TaskSession }) =>
     request<{ id: number }>('POST', '/api/tasks', data),

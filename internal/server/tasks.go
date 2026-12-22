@@ -23,6 +23,9 @@ func (s *Server) handleListTasks(w http.ResponseWriter, r *http.Request, u *stor
 		s.internalError(w, err)
 		return
 	}
+	for i := range tasks {
+		s.labelProject(&tasks[i].Task)
+	}
 	writeJSON(w, http.StatusOK, tasks)
 }
 
@@ -150,9 +153,13 @@ func (s *Server) handleGetTask(w http.ResponseWriter, r *http.Request, u *store.
 	var command string
 	workspace := s.taskWorktree(id, task.Workspace)
 	canDispatch := s.canHandoff(u.ID, task) && (task.Workspace == nil || s.repositoryMatches(task.Workspace))
-	var pending *store.Launch
+	s.labelProject(&task)
+	var pending *pendingLaunch
 	if canDispatch && task.Lead.Identity == "" && task.Latest == nil {
-		pending, err = s.store.PendingLaunch(r.Context(), u.ID, id)
+		launch, err := s.store.PendingLaunch(r.Context(), u.ID, id)
+		if launch != nil {
+			pending = &pendingLaunch{*launch, s.selection(task.Workspace)}
+		}
 		if err != nil {
 			s.internalError(w, err)
 			return
@@ -167,8 +174,8 @@ func (s *Server) handleGetTask(w http.ResponseWriter, r *http.Request, u *store.
 		}
 	}
 	reviewRepo := ""
-	if task.ReviewAgent != "manual" && s.cfg.Reviewer != nil && s.cfg.ReviewOwner == u.ID {
-		reviewRepo = filepath.Base(s.cfg.Reviewer.Repo)
+	if runner := s.taskRunner(task.Workspace); task.ReviewAgent != "manual" && runner != nil && s.cfg.ReviewOwner == u.ID {
+		reviewRepo = filepath.Base(runner.Repo)
 	}
 	writeJSON(w, http.StatusOK, struct {
 		store.Task
@@ -181,7 +188,7 @@ func (s *Server) handleGetTask(w http.ResponseWriter, r *http.Request, u *store.
 		Dispatches     []store.TaskDispatch   `json:"dispatches,omitempty"`
 		Worktree       *taskWorktree          `json:"worktree,omitempty"`
 		ReviewItems    []store.TaskReviewItem `json:"review_items,omitempty"`
-		PendingLaunch  *store.Launch          `json:"pending_launch,omitempty"`
+		PendingLaunch  *pendingLaunch         `json:"pending_launch,omitempty"`
 	}{task, history, reviewRepo, s.canRelay(u.ID, task), command, handoffs, canDispatch && task.Latest == nil, dispatches, workspace, items, pending})
 }
 
@@ -256,7 +263,7 @@ func (s *Server) handleTaskDispatch(w http.ResponseWriter, r *http.Request, u *s
 			return
 		}
 	}
-	dispatch, err := s.store.QueueDispatch(prepareCtx, u.ID, s.cfg.RelayHost, id, target.Thread, s.cfg.Reviewer.Repo, req.Note)
+	dispatch, err := s.store.QueueDispatch(prepareCtx, u.ID, s.cfg.RelayHost, id, target.Thread, s.taskRunner(task.Workspace).Repo, req.Note)
 	if errors.Is(err, store.ErrTaskConflict) {
 		writeErr(w, http.StatusConflict, "任务已有交付或派工记录，请刷新查看")
 		return
@@ -308,6 +315,11 @@ func (s *Server) handleTaskEvent(w http.ResponseWriter, r *http.Request, u *stor
 			return
 		}
 	}
+	var reviewRepo string
+	if req.Automatic && req.Kind != "submit" {
+		writeErr(w, 403, "仅提交时可请求自动评审")
+		return
+	}
 	if req.Kind == "submit" && !gitRevision.MatchString(req.Revision) {
 		writeErr(w, http.StatusBadRequest, "请填写完整 Git 提交号，可用 git rev-parse HEAD 获取")
 		return
@@ -331,14 +343,14 @@ func (s *Server) handleTaskEvent(w http.ResponseWriter, r *http.Request, u *stor
 				return
 			}
 		}
-	}
-	reviewRepo := ""
-	if req.Automatic {
-		if req.Kind != "submit" || s.cfg.Reviewer == nil || s.cfg.ReviewOwner != u.ID {
-			writeErr(w, http.StatusForbidden, "当前账号或操作未启用自动评审")
-			return
+		if req.Automatic {
+			runner := s.taskRunner(task.Workspace)
+			if runner == nil || s.cfg.ReviewOwner != u.ID {
+				writeErr(w, http.StatusForbidden, "当前账号或操作未启用自动评审")
+				return
+			}
+			reviewRepo = runner.Repo
 		}
-		reviewRepo = s.cfg.Reviewer.Repo
 	}
 	thread := ""
 	if req.Deliver {

@@ -27,7 +27,10 @@ func (s *Server) handleSubmissionDiff(w http.ResponseWriter, r *http.Request, u 
 		return
 	}
 	runner := s.cfg.Reviewer
-	if runner == nil || u.ID != s.cfg.ReviewOwner || (change.Repo != "" && change.Repo != runner.Repo) {
+	if change.Repo != "" {
+		runner = s.repoProject(change.Repo).Runner
+	}
+	if runner == nil || u.ID != s.cfg.ReviewOwner {
 		writeErr(w, http.StatusConflict, "这次交付没有可访问的评审仓库")
 		return
 	}

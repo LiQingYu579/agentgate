@@ -98,7 +98,7 @@ function renderWorkbench(tasks: WorkbenchTask[]) {
     const rows = h('div', { class: 'list' }, ...group.map(({ task, label }) =>
       h('div', { class: 'task-list-entry' }, h('a', { class: 'row task-row', href: `#/tasks/${task.id}` },
         h('span', { class: 'task-role' }, h('span', { class: 'name' }, task.title),
-          h('span', { class: 'hint mono' }, task.lead.name)),
+          projectLabel(task), h('span', { class: 'hint mono' }, task.lead.name)),
         h('span', { class: 'workbench-status' }, label)),
       task.chat ? h('a', { class: 'chat-open', 'data-chat': id === 'done' ? undefined : String(task.id), href: `#/tasks/${task.id}/chat` }, '聊天') : null)))
     if (id === 'done') {
@@ -582,6 +582,47 @@ function handoffCommand(command?: string) {
     field('本轮交付命令', input))
 }
 
+function projectLabel(task: Task) {
+  if (!task.project) return null
+  return h('span', { class: 'task-project' }, task.project, task.target ? ` → ${task.target}` : '')
+}
+
+function previewPanel(task: TaskDetail, guard: Guard) {
+  const event = task.latest
+  if (!task.target || !event || (event.kind !== 'submit' && event.kind !== 'approved')) return null
+  const output = h('div', { role: 'status', 'aria-live': 'polite' })
+  const button = h('button', { type: 'button', class: 'secondary' }, '只读合并预演')
+  button.addEventListener('click', async () => {
+    if (button.disabled) return
+    button.disabled = true
+    mount(output, h('p', { class: 'hint' }, '正在临时副本中检查合并冲突…'))
+    try {
+      const p = await guard(api.mergePreview(task.id, event.id, event.revision))
+      const warnings = [
+        p.moved ? '目标分支已移动，请核对新增或改写的提交。' : '',
+        p.dirty ? '目标目录有未提交的改动，本次未计入。' : '',
+        p.task_dirty ? '任务目录有未提交的改动，本次仅检查已交付的版本。' : '',
+      ].filter(Boolean)
+      const conflicts = p.conflicts.length
+      mount(output,
+        h('strong', { class: conflicts || warnings.length ? 'preview-warning' : 'preview-clear' },
+          conflicts ? `有冲突 · ${conflicts} 个文件` : warnings.length ? '提交间无冲突，仍需核对' : '提交间无冲突'),
+        ...warnings.map(note => h('p', {}, note)),
+        ...(conflicts ? [h('ul', {}, ...p.conflicts.map(path => h('li', {}, h('code', {}, path))))] : []),
+        h('p', { class: 'hint' }, `起点 ${p.base.slice(0, 12)} · 目标 ${p.head.slice(0, 12)} · 交付 ${p.revision.slice(0, 12)}`),
+        h('small', { class: 'hint' }, `检查于 ${new Date().toLocaleTimeString()}，分支变化后请重新预演。`))
+    } catch (err) {
+      mount(output, h('p', { class: 'error' }, err instanceof Error ? err.message : String(err)))
+    } finally {
+      button.disabled = false
+      button.textContent = '重新预演'
+    }
+  })
+  return h('div', { class: 'merge-preview' },
+    h('div', { class: 'task-actions' }, button,
+      h('span', { class: 'hint' }, `对比本地 ${task.target}，不会合并或推送。`)), output)
+}
+
 function worktreeDetails(task: TaskDetail) {
   const workspace = task.worktree
   if (!workspace) return null
@@ -786,11 +827,12 @@ export function taskDetailView(id: number, guard: Guard) {
       const opened = new Set(Array.from(root.querySelectorAll<HTMLDetailsElement>('details[open]'), (node) => node.dataset.disclosure))
       const sections = [header, stale,
         h('section', { class: 'card task-current', 'aria-label': '任务进度' },
-          taskProgress(task, attempt, submission), reworkPanel(task, guard, refresh), roleSummary(task),
+          taskProgress(task, attempt, submission), projectLabel(task), reworkPanel(task, guard, refresh), roleSummary(task),
           task.chat ? h('a', { class: 'chat-open', href: `#/tasks/${task.id}/chat` }, '主做聊天') : null,
           task.can_relay && (latest?.kind === 'changes_requested' || (!latest && dispatch && dispatch.state !== 'failed'))
             ? leadCheck(task, guard) : null,
           feedbackProgress(task, attempt, guard, refresh),
+          previewPanel(task, guard),
           worktreeDetails(task),
           dispatchSection(task, guard, refresh),
           commandResults(attempt?.commands, '交付检查及退出码', `check-${attempt?.id}`),

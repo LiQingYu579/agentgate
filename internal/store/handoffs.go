@@ -25,6 +25,7 @@ type TaskHandoff struct {
 }
 
 type HandoffJob struct {
+	Repo              string
 	ID, TaskID, After int64
 	Revision          string
 }
@@ -136,20 +137,22 @@ func (s *Store) TaskHandoffs(ctx context.Context, owner, id int64) ([]TaskHandof
 	return handoffs, rows.Err()
 }
 
-func (s *Store) ResetInterruptedHandoffs(ctx context.Context, owner, host int64, repo string) error {
+func (s *Store) ResetInterruptedHandoffs(ctx context.Context, owner, host int64, repos ...string) error {
+	paths, _ := json.Marshal(repos)
 	_, err := s.db.ExecContext(ctx, `UPDATE task_handoffs SET state = 'failed', error = '自测被中断或配置变化，可重新交付。', finished_at = ?
-		WHERE (state = 'running' OR (state = 'queued' AND repo <> ?))
-		AND task_id IN (SELECT id FROM tasks WHERE user_id = ? AND host_id = ?)`, time.Now().Unix(), repo, owner, host)
+		WHERE (state = 'running' OR (state = 'queued' AND repo NOT IN (SELECT value FROM json_each(?))))
+		AND task_id IN (SELECT id FROM tasks WHERE user_id = ? AND host_id = ?)`, time.Now().Unix(), string(paths), owner, host)
 	return err
 }
 
-func (s *Store) ClaimHandoff(ctx context.Context, owner, host int64, repo string) (HandoffJob, error) {
+func (s *Store) ClaimHandoff(ctx context.Context, owner, host int64, repos ...string) (HandoffJob, error) {
+	paths, _ := json.Marshal(repos)
 	var job HandoffJob
 	err := s.db.QueryRowContext(ctx, `UPDATE task_handoffs SET state = 'running', started_at = ? WHERE id = (
 		SELECT h.id FROM task_handoffs h JOIN tasks t ON t.id = h.task_id
-		WHERE t.user_id = ? AND t.host_id = ? AND h.repo = ? AND h.state = 'queued' ORDER BY h.id LIMIT 1
-	) RETURNING id, task_id, after_event, revision`, time.Now().Unix(), owner, host, repo).
-		Scan(&job.ID, &job.TaskID, &job.After, &job.Revision)
+		WHERE t.user_id = ? AND t.host_id = ? AND h.repo IN (SELECT value FROM json_each(?)) AND h.state = 'queued' ORDER BY h.id LIMIT 1
+	) RETURNING repo, id, task_id, after_event, revision`, time.Now().Unix(), owner, host, string(paths)).
+		Scan(&job.Repo, &job.ID, &job.TaskID, &job.After, &job.Revision)
 	if errors.Is(err, sql.ErrNoRows) {
 		err = ErrNotFound
 	}

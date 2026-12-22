@@ -63,7 +63,7 @@ func (s *Server) handleChat(w http.ResponseWriter, r *http.Request, u *store.Use
 		return
 	}
 	workspace := s.taskWorktree(id, task.Workspace)
-	if _, err = s.cfg.Reviewer.WorktreeHead(ctx, workspace.Directory, workspace.Branch, workspace.Base); err != nil {
+	if _, err = s.taskRunner(task.Workspace).WorktreeHead(ctx, workspace.Directory, workspace.Branch, workspace.Base); err != nil {
 		writeErr(w, 409, "任务工作目录已变化，未发送")
 		return
 	}

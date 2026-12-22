@@ -16,7 +16,8 @@ func TestOpenPreservesLegacyReviewResults(t *testing.T) {
 		t.Fatal(err)
 	}
 	_, err = old.Exec(schema + taskSchema + `
-		ALTER TABLE task_launches DROP COLUMN rework_limit;
+		ALTER TABLE task_workspaces DROP COLUMN target;
+        ALTER TABLE task_launches DROP COLUMN rework_limit;
         ALTER TABLE task_launches DROP COLUMN rework_stopped;
         ALTER TABLE task_reviews DROP COLUMN return_event;
         ALTER TABLE task_reviews DROP COLUMN reason;

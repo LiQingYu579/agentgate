@@ -853,3 +853,12 @@ button.danger {
 .task-rework.pass { border-color: #238552; }
 .task-rework p { margin: 0 0 .45rem; line-height: 1.55; }
 .task-rework-actions { display: flex; align-items: center; gap: .6rem; flex-wrap: wrap; margin-bottom: .4rem; }
+
+.task-project, .merge-preview, .launch [role="status"] { overflow-wrap: anywhere; min-width: 0; }
+.task-project { display: block; font-size: .93rem; font-weight: 600; }
+.merge-preview { border: 1px solid var(--line); border-radius: .75rem; padding: .85rem; }
+.merge-preview [role="status"]:not(:empty) { margin-top: .8rem; }
+.merge-preview p, .merge-preview ul { margin: .4rem 0; }
+.merge-preview .hint { min-width: 0; }
+.preview-warning { color: var(--danger); }
+.preview-clear { color: var(--ok); }

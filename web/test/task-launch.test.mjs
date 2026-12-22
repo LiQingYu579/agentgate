@@ -9,7 +9,7 @@ const { outputText } = ts.transpileModule(await readFile(new URL('../src/task-la
   compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 },
 })
 
-async function formFor(launch) {
+async function formFor(launch, projects) {
   const elements = []
   function mount(node, ...children) {
     node.children = children
@@ -22,7 +22,7 @@ async function formFor(launch) {
     elements.push(node)
     return node
   }
-  const options = { project: 'demo', history: [{ id: 1, title: 'docs' }, { id: 4, title: '手机' }],
+  const options = { projects, project: 'demo', history: [{ id: 1, title: 'docs' }, { id: 4, title: '手机' }],
     models: [{ model: 'first', efforts: ['low'] }, { model: 'second', efforts: ['low', 'high'], defaultReasoningEffort: 'high' }] }
   const modules = { './dom': { h, mount }, './api': { api: { launch, leadOptions: async () => options } } }
   const exports = {}
@@ -33,9 +33,9 @@ async function formFor(launch) {
   await new Promise(resolve => setImmediate(resolve))
   const byTag = tag => elements.filter(e => e.tag === tag)
   const [title, search] = byTag('input')
-  const [model, effort, source, reviewer, reviewModel, reviewEffort, limit] = byTag('select')
+  const [model, effort, source, reviewer, reviewModel, reviewEffort, limit, project, target] = byTag('select')
   title.value = ' 新任务 '
-  return { limit, reviewer, reviewModel, reviewEffort, model, effort, search, source, routes, submit: () => byTag('form')[0].onsubmit({ preventDefault() {} }) }
+  return { project, target, limit, reviewer, reviewModel, reviewEffort, model, effort, search, source, routes, submit: () => byTag('form')[0].onsubmit({ preventDefault() {} }) }
 }
 
 test('历史搜索需显式选择来源，切换模型刷新推理强度', async () => {
@@ -107,4 +107,33 @@ test('自动返工默认关闭，改上限换请求编号，切换评审不会�
   ui.reviewer.value = 'codex'
   ui.reviewer.onchange()
   assert.equal(ui.limit.value, '0')
+})
+
+test('切换项目清空历史选择，目标分支和起点绑定请求，空项目禁止提交', async () => {
+  const calls = []
+  const ui = await formFor(async (_, data) => { calls.push(data); throw new Error('offline') }, [
+    { id: 'a', name: '甲', history: [{ id: 5, title: '甲任务' }], branches: [{ name: 'main', head: 'a'.repeat(40) }] },
+    { id: 'b', name: '乙', history: [{ id: 6, title: '乙任务' }], branches: [{ name: 'main', head: 'b'.repeat(40) }, { name: 'dev', head: 'c'.repeat(40) }] },
+    { id: 'empty', name: '空', history: [], branches: [] },
+  ])
+  ui.source.value = '5'
+  ui.search.value = '甲'
+  ui.project.value = 'b'
+  ui.project.onchange()
+  assert.equal(ui.search.value, '')
+  assert.equal(ui.source.value, '0')
+  assert.deepEqual(ui.source.children.map(n => n.value), ['0', '6'])
+  await ui.submit()
+  ui.target.value = 'dev'
+  ui.target.onchange()
+  await ui.submit()
+  assert.equal(calls[0].base, 'b'.repeat(40))
+  assert.equal(calls[1].base, 'c'.repeat(40))
+  assert.equal(calls[1].target, 'dev')
+  assert.equal(calls[1].project_id, 'b')
+  assert.notEqual(calls[0].key, calls[1].key)
+  ui.project.value = 'empty'
+  ui.project.onchange()
+  await ui.submit()
+  assert.equal(calls.length, 2)
 })
