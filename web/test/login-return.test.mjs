@@ -68,7 +68,7 @@ async function browser(initialHash, expireOnHosts = false) {
     },
   }
   vm.runInNewContext(outputText, {
-    exports: {}, require(name) { assert.ok(name in modules, name); return modules[name] },
+    AbortController, exports: {}, require(name) { assert.ok(name in modules, name); return modules[name] },
     document: { getElementById: () => app }, location, URLSearchParams,
     navigator: { serviceWorker: { addEventListener(name, fn) {
       assert.equal(name, 'message')

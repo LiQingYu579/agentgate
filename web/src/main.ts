@@ -453,14 +453,19 @@ async function route() {
   if (path === '/login') return go('#/hosts')
 
   let m: RegExpMatchArray | null
-  if (path === '/tasks') return mount(app, tasksView(guarded, go))
+  const detail = path.match(/^\/tasks\/(\d+)$/)
+  if (path === '/tasks' || detail) {
+    const controller = new AbortController()
+    cleanup = () => controller.abort()
+    return mount(app, detail ? taskDetailView(Number(detail[1]), guarded, controller.signal)
+      : tasksView(guarded, go, controller.signal))
+  }
   if ((m = path.match(/^\/tasks\/(\d+)\/chat$/))) {
     const view = chatView(Number(m[1]), guarded)
     mount(app, view.root)
     cleanup = view.dispose
     return
   }
-  if ((m = path.match(/^\/tasks\/(\d+)$/))) return mount(app, taskDetailView(Number(m[1]), guarded))
   if ((m = path.match(/^\/host\/(\d+)$/))) return hostView(Number(m[1]))
   if ((m = path.match(/^\/term\/(\d+)\/([A-Za-z0-9_-]{1,64})$/))) return termView(Number(m[1]), m[2])
   return hostsView()

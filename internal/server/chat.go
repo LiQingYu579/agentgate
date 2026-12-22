@@ -7,6 +7,7 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"github.com/LiQingYu579/agentgate/internal/relay"
 	"github.com/LiQingYu579/agentgate/internal/store"
 )
 
@@ -54,11 +55,15 @@ func (s *Server) handleChat(w http.ResponseWriter, r *http.Request, u *store.Use
 		writeErr(w, 409, err.Error())
 		return
 	}
+	approved := task.Latest != nil && task.Latest.Kind == "approved"
 	if !post {
-		writeJSON(w, 200, page)
+		writeJSON(w, 200, struct {
+			relay.ChatPage
+			Approved bool `json:"approved"`
+		}{page, approved})
 		return
 	}
-	if page.Last != req.After || page.Status != "idle" || (task.Latest != nil && task.Latest.Kind == "approved") {
+	if page.Last != req.After || page.Status != "idle" || approved {
 		writeErr(w, 409, "主做正忙、对话有更新或任务已通过，请查看最新状态")
 		return
 	}

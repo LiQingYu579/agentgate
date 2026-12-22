@@ -135,6 +135,7 @@ export interface Task extends ReviewChoice {
 
 export interface ChatMessage { id: string; role: 'user' | 'assistant'; text: string }
 export interface ChatPage {
+  approved?: boolean
   thread: string
   status: string
   last: string
@@ -249,10 +250,25 @@ async function request<T>(method: string, path: string, body?: unknown, signal?:
   try {
     data = await resp.json()
   } catch {
-    /* 非 JSON 响应 */
+    if (resp.ok && method === 'GET') throw Error('网关响应不完整，请重试')
   }
   if (!resp.ok) throw new ApiError(resp.status, data?.error || `请求失败（${resp.status}）`)
   return data as T
+}
+
+// 切网时旧连接可能长时间没有结果。仅限制状态读取，写请求由调用方核对回执。
+async function readStatus<T>(path: string, parent?: AbortSignal): Promise<T> {
+  const controller = new AbortController()
+  const cancel = () => controller.abort()
+  if (parent?.aborted) cancel()
+  else parent?.addEventListener('abort', cancel, { once: true })
+  const timer = setTimeout(cancel, 15000)
+  try {
+    return await request<T>('GET', path, undefined, controller.signal)
+  } finally {
+    clearTimeout(timer)
+    parent?.removeEventListener('abort', cancel)
+  }
 }
 
 export const api = {
@@ -263,10 +279,10 @@ export const api = {
   logout: () => request<{}>('POST', '/api/logout'),
   hosts: () => request<Host[]>('GET', '/api/hosts'),
   attention: (signal: AbortSignal) => request<Waiting[]>('GET', '/api/attention', undefined, signal),
-  tasks: () => request<WorkbenchTask[]>('GET', '/api/tasks'),
-  task: (id: number) => request<TaskDetail>('GET', `/api/tasks/${id}`),
+  tasks: (signal?: AbortSignal) => readStatus<WorkbenchTask[]>('/api/tasks', signal),
+  task: (id: number, signal?: AbortSignal) => readStatus<TaskDetail>(`/api/tasks/${id}`, signal),
   chat: (id: number, signal: AbortSignal, cursor = '', preview = false) =>
-    request<ChatPage>('GET', `/api/tasks/${id}/chat?${preview ? 'preview=1' : 'cursor=' + encodeURIComponent(cursor)}`, undefined, signal),
+    readStatus<ChatPage>(`/api/tasks/${id}/chat?${preview ? 'preview=1' : 'cursor=' + encodeURIComponent(cursor)}`, signal),
   sendChat: (id: number, data: {thread: string; after: string; text: string; key: string}) =>
     request<{turn: string}>('POST', `/api/tasks/${id}/chat`, data),
   submissionDiff: (task: number, submission: number, compare: DiffComparison, file?: number) => request<SubmissionDiff>('GET',

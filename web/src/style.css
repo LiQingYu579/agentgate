@@ -880,3 +880,6 @@ button.danger {
 .task-archive code { display: block; overflow-wrap: anywhere; margin-bottom: .75rem; }
 .task-archive button { min-height: 44px; }
 .task-archive button.secondary.archive-remove { border-color: var(--danger); color: var(--danger); }
+
+.task-saved-draft { border-left: 4px solid #ca8614; overflow-wrap: anywhere; }
+.task-saved-draft textarea { width: 100%; margin-top: .5rem; }

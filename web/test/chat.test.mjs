@@ -12,7 +12,8 @@ const turn = id => ({ id, text: id, role: 'assistant' })
 const page = id => ({ thread: 'thread-' + id, last: '1', reply: 'r', status: 'idle', messages: [turn('r')] })
 
 function setup() {
-  const exports = {}, calls = []
+  const exports = {}, calls = [], events = {}
+  let approved = false
   const h = (tag, props = {}, ...children) => ({
     tag, children, style: {}, ...props, scrollTop: 0, scrollHeight: 500, clientHeight: 200,
     addEventListener(k, f) { this['on' + k] = f }, querySelector() {}, querySelectorAll: () => [],
@@ -21,14 +22,14 @@ function setup() {
     './dom': { h, mount: (el, ...children) => { el.children = children } },
     './api': { ApiError: class extends Error {}, api: {
       tasks: async () => [1, 2].map(id => ({ id, title: 'QA', lead: { name: 'lead' + id }, host_id: 3, chat: true })),
-      chat: async id => page(id),
+      chat: async id => ({ ...page(id), approved }),
       sendChat: (id, request) => new Promise((resolve, reject) => calls.push({ id, request, resolve, reject })),
     } },
   }
   vm.runInNewContext(outputText, {
     exports, require: name => modules[name], AbortController, crypto: webcrypto,
     document: { addEventListener() {}, removeEventListener() {} },
-    window: { innerHeight: 844, setTimeout() {}, clearTimeout() {} }, setTimeout() {}, clearTimeout() {},
+    window: { addEventListener(k, f) { events[k] = f }, innerHeight: 844, setTimeout() {}, clearTimeout() {} }, setTimeout() {}, clearTimeout() {},
   })
   async function open(id) {
     const view = exports.chatView(id, p => p)
@@ -38,7 +39,11 @@ function setup() {
     return { head, log, input, send, close: view.dispose, submit: () => form.onsubmit({ preventDefault() {} }),
       type(value) { input.value = value; input.oninput() } }
   }
-  return { ...exports, calls, open }
+  return { ...exports, calls, open, approve: async () => {
+    approved = true
+    events.online()
+    await new Promise(resolve => setImmediate(resolve))
+  } }
 }
 
 test('a new page keeps contiguous history and drops gaps or a different conversation', () => {
@@ -91,4 +96,18 @@ test('an ambiguous network error preserves the draft without resending', async (
   await pending
   assert.equal(calls.length, 1)
   assert.equal(a.input.value, 'keep')
+})
+
+test('reconnect after desktop approval retains a read-only draft without posting', async () => {
+  const { open, calls, approve } = setup()
+  const chat = await open(1)
+  chat.type('手机草稿')
+  assert.equal(chat.send.disabled, false)
+  await approve()
+  assert.equal(chat.send.disabled, true)
+  assert.equal(chat.input.readOnly, true)
+  assert.equal(chat.input.value, '手机草稿')
+  await chat.submit()
+  assert.equal(calls.length, 0)
+  chat.close()
 })

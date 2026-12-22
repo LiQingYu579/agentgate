@@ -180,6 +180,7 @@ export function submissionDiffView(taskID: number, submissionID: number, guard: 
   })
   return {
     element: section,
+    pendingText: () => selected && input.value.trim() ? `${referenceLabel(selected)}\n${input.value}` : '',
     hasPendingNote: () => Boolean(selected && input.value.trim()),
     setEditable(value: boolean) {
       editable = value

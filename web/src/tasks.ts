@@ -118,11 +118,20 @@ function renderWorkbench(tasks: WorkbenchTask[]) {
   })
 }
 
-export function tasksView(guard: Guard, go: (hash: string) => void) {
+function refreshOnReturn(signal: AbortSignal | undefined, refresh: () => void) {
+  if (!signal) return
+  const wake = () => { if (!document.hidden) refresh() }
+  document.addEventListener('visibilitychange', wake, { signal })
+  window.addEventListener('pageshow', wake, { signal })
+  window.addEventListener('online', wake, { signal })
+}
+
+export function tasksView(guard: Guard, go: (hash: string) => void, signal?: AbortSignal) {
   const err = errorLine()
   const list = h('section', { class: 'list', 'aria-label': '任务列表' }, h('p', { class: 'hint' }, '正在加载任务…'))
   const createBody = h('div')
-  watchChats(list, guard)
+  const stopWatching = watchChats(list, guard)
+  signal?.addEventListener('abort', stopWatching)
   const create = disclosure('新建任务', 'create-task', createBody)
   const root = h('div', { class: 'page' }, heading('#/hosts', '← 主机', '任务'), err,
     h('section', { class: 'card' }, create), list)
@@ -141,11 +150,16 @@ export function tasksView(guard: Guard, go: (hash: string) => void) {
     if (create.open && !createBody.hasChildNodes()) void loadHosts()
   })
   let rendered = ''
+  let loading = false, again = false
+  let timer: ReturnType<typeof setTimeout> | undefined
   const refresh = async () => {
+    if (loading) { again = true; return }
+    loading = true
+    clearTimeout(timer)
     try {
       if (rendered && document.hidden) return
-      const tasks = await guard(api.tasks())
-      if (!root.isConnected) return
+      const tasks = await guard(api.tasks(signal))
+      if (signal?.aborted || !root.isConnected) return
       err.hidden = true
       const key = JSON.stringify(tasks)
       if (key === rendered) return
@@ -160,9 +174,15 @@ export function tasksView(guard: Guard, go: (hash: string) => void) {
       if (!rendered) mount(list)
       showError(err, error)
     } finally {
-      if (root.isConnected) setTimeout(() => { if (root.isConnected) void refresh() }, 5000)
+      loading = false
+      if (!signal?.aborted && root.isConnected) {
+        timer = setTimeout(() => { if (root.isConnected) void refresh() }, again ? 0 : 5000)
+        again = false
+      }
     }
   }
+  refreshOnReturn(signal, refresh)
+  signal?.addEventListener('abort', () => clearTimeout(timer))
   void refresh()
   return root
 }
@@ -296,7 +316,7 @@ function handoffForm(task: TaskDetail, guard: Guard, refresh: () => Promise<void
   const err = errorLine()
   const comments: ReviewComment[] = []
   const drafts = h('ul', { class: 'task-history review-drafts', hidden: true, 'aria-label': '随本轮发回的逐行意见' })
-  let submitting = false
+  let submitting = false, saved = false
   const renderDrafts = () => {
     drafts.hidden = comments.length === 0
     mount(drafts, ...comments.map((comment, index) => h('li', {},
@@ -339,14 +359,17 @@ function handoffForm(task: TaskDetail, guard: Guard, refresh: () => Promise<void
     if (kind === 'approved' && comments.length) return showError(err, '请先发回或移除已加入的逐行意见。')
     if (kind !== 'approved' && !note.value.trim() && !comments.length) return showError(err, '请填写交付说明或评审意见。')
     submitting = true
+    note.readOnly = rev.readOnly = true
     buttons.forEach((button) => { button.disabled = true })
     try {
       await guard(api.taskEvent(task.id, { after: task.latest?.id ?? 0,
         kind, revision: reviewing ? '' : rev.value.trim(), note: note.value.trim(), automatic: value === 'auto_submit',
         deliver: value === 'deliver', comments: comments.length ? comments : undefined }))
+      saved = true
       await refresh()
     } catch (error) {
       submitting = false
+      note.readOnly = rev.readOnly = false
       buttons.forEach((button) => { button.disabled = false })
       if (value === 'deliver' && error instanceof ApiError && error.status === 409) {
         showError(err, '请刷新并核对交接记录。若意见尚未保存且仍是同一提交，可点「发回修改」保存后手动转达。')
@@ -357,7 +380,8 @@ function handoffForm(task: TaskDetail, guard: Guard, refresh: () => Promise<void
   })
   return {
     element: form,
-    hasDraft: () => !submitting && Boolean(note.value.trim() || rev.value.trim() || comments.length || hasPendingLineNote()),
+    draftText: () => saved ? '' : [rev.value, note.value, ...comments.map(c => referenceLabel(c) + '\n' + c.body)]
+      .filter(text => text.trim()).join('\n\n'),
     addComment(comment: ReviewComment) {
       if (!reviewing || !form.isConnected || submitting) return '当前评审不可编辑，请刷新后核对。'
       if (comments.length >= 12) return '每轮最多提交 12 条逐行意见。'
@@ -518,7 +542,9 @@ function leadCheck(task: TaskDetail, guard: Guard, onTarget?: (thread: string) =
   return h('div', { class: 'lead-check' }, result, h('div', { class: 'task-actions' }, retry, terminal))
 }
 
-function dispatchSection(task: TaskDetail, guard: Guard, refresh: () => Promise<void>) {
+interface RequirementDraft { text?: string; sending?: boolean }
+
+function dispatchSection(task: TaskDetail, guard: Guard, refresh: () => Promise<void>, draft: RequirementDraft) {
   const pending = task.pending_launch
   const host = task.host_id
   if (pending && host && task.can_dispatch) {
@@ -545,13 +571,14 @@ function dispatchSection(task: TaskDetail, guard: Guard, refresh: () => Promise<
   let form: HTMLFormElement | null = null
   if (task.can_dispatch && (!last || last.state === 'failed')) {
     const note = h('textarea', { rows: 4, required: true, maxLength: 3000 })
-    note.value = last?.note ?? ''
+    note.value = draft.text ?? last?.note ?? ''
+    note.readOnly = !!draft.sending
+    note.addEventListener('input', () => { draft.text = note.value })
     const submit = h('button', { type: 'submit', disabled: true }, '交给主做')
     let thread = ''
-    let sending = false
     const status = leadCheck(task, guard, (id) => {
       thread = id
-      submit.disabled = sending || !thread
+      submit.disabled = !!draft.sending || !thread
     })
     const error = errorLine()
     form = h('form', { 'aria-label': '主做派工' },
@@ -561,16 +588,18 @@ function dispatchSection(task: TaskDetail, guard: Guard, refresh: () => Promise<
       error, h('div', { class: 'task-actions' }, submit))
     form.addEventListener('submit', async (event) => {
       event.preventDefault()
-      if (submit.disabled || !thread || sending) return
+      if (submit.disabled || !thread || draft.sending) return
       if (!note.value.trim()) return showError(error, '请填写任务要求。')
       error.hidden = true
-      sending = true
+      draft.sending = note.readOnly = true
       submit.disabled = true
       try {
         await guard(api.dispatchTask(task.id, note.value.trim(), thread))
+        delete draft.text
+        draft.sending = false
         await refresh()
       } catch (err) {
-        sending = false
+        draft.sending = note.readOnly = false
         submit.disabled = !thread
         showError(error, err)
       }
@@ -718,13 +747,23 @@ function taskProgress(task: TaskDetail, attempt?: TaskHandoff, submission?: Task
     attempt?.error ? h('p', { class: 'error' }, attempt.error) : null)
 }
 
-export function taskDetailView(id: number, guard: Guard) {
+export function taskDetailView(id: number, guard: Guard, signal?: AbortSignal) {
+  const requirement: RequirementDraft = {}
+  const savedDrafts: HTMLElement[] = []
+  const preserve = (source: string, value: string) => {
+    if (!value.trim()) return
+    savedDrafts.unshift(h('section', { class: 'card task-saved-draft' },
+      h('strong', { role: 'status' }, `任务已更新，已保留${source}草稿`),
+      h('p', { class: 'hint' }, '请核对新进度。草稿仅在本页保留，离开前请复制需要的内容。'),
+      h('textarea', { readOnly: true, rows: 3, value, 'aria-label': '上一轮草稿（仅供复制）' })))
+  }
   const root = h('div', { class: 'page' }, heading('#/tasks', '← 任务', '正在加载…'))
   let timer: ReturnType<typeof setTimeout> | undefined
   let loading = false
   let refreshRequested = false
   let rendered = ''
   let manualForm: ReturnType<typeof handoffForm> = null
+  let lastRevision = ''
   let lastRound: number | undefined
   let editableSubmission: number | undefined
   const diffPanels = new Map<number, ReturnType<typeof submissionDiffView>>()
@@ -758,14 +797,13 @@ export function taskDetailView(id: number, guard: Guard) {
         schedule(3000)
         return
       }
-      const task = await guard(api.task(id))
-      const latest = task.latest
-      if (background && lastRound !== (latest?.id ?? 0) && manualForm?.hasDraft()) {
-        stale.textContent = '其他设备已更新任务。请先复制未提交的意见，再点「刷新」查看新进度。'
-        stale.hidden = false
-        schedule(5000)
+      const task = await guard(api.task(id, signal))
+      if (signal?.aborted) return
+      if (requirement.sending) {
+        schedule(3000)
         return
       }
+      const latest = task.latest
       const submission = latest?.kind === 'submit' ? latest : latest?.kind === 'approved'
         ? task.history.find((entry) => entry.kind === 'submit' && entry.revision === latest.revision) : undefined
       const attempt = task.handoffs?.find((job) => submission
@@ -780,6 +818,8 @@ export function taskDetailView(id: number, guard: Guard) {
         schedule(3000)
       } else if (latest?.kind === 'submit' || latest?.kind === 'changes_requested' || (latest?.kind === 'approved' && task.target && !task.merge)) {
         schedule(5000)
+      } else {
+        schedule(15000)
       }
       stale.hidden = true
       const key = JSON.stringify(task)
@@ -792,6 +832,15 @@ export function taskDetailView(id: number, guard: Guard) {
       rendered = key
       const header = heading('#/tasks', '← 任务', task.title)
       const round = latest?.id ?? 0
+      if (lastRound !== undefined && lastRound !== round) {
+        const text = [manualForm?.draftText(), diffPanels.get(lastRound)?.pendingText()].filter(Boolean).join('\n\n')
+        preserve(lastRevision ? `提交 ${lastRevision.slice(0, 12)} 的` : '上一轮', text)
+      }
+      if (!task.can_dispatch || task.pending_launch || (dispatch && dispatch.state !== 'failed')) {
+        preserve('派工', requirement.text ?? '')
+        delete requirement.text
+      }
+      lastRevision = latest?.revision ?? ''
       if (round !== lastRound || (manualForm === null && !reviewPending(latest?.review))) {
         manualForm = handoffForm(task, guard, refresh, () => diffPanels.get(round)?.hasPendingNote() ?? false)
         lastRound = round
@@ -801,7 +850,7 @@ export function taskDetailView(id: number, guard: Guard) {
       header.append(h('span', { class: 'spacer' }), reload)
       const focused = document.activeElement
       const opened = new Set(Array.from(root.querySelectorAll<HTMLDetailsElement>('details[open]'), (node) => node.dataset.disclosure))
-      const sections = [header, stale,
+      const sections = [header, stale, ...savedDrafts,
         h('section', { class: 'card task-current', 'aria-label': '任务进度' },
           taskProgress(task, attempt, submission), projectLabel(task), reworkPanel(task, guard, refresh), roleSummary(task),
           task.chat ? h('a', { class: 'chat-open', href: `#/tasks/${task.id}/chat` }, '主做聊天') : null,
@@ -812,7 +861,7 @@ export function taskDetailView(id: number, guard: Guard) {
           commandResults(task.merge?.commands, '合并后复测命令及退出码', 'merge-checks'),
           archivePanel(task, guard, refresh),
           worktreeDetails(task),
-          dispatchSection(task, guard, refresh),
+          dispatchSection(task, guard, refresh, requirement),
           commandResults(attempt?.commands, '交付检查及退出码', `check-${attempt?.id}`),
           submission ? diffFor(submission.id) : null,
           reviewItemsPanel(task, submission, editableSubmission !== undefined, guard, refresh),
@@ -845,6 +894,7 @@ export function taskDetailView(id: number, guard: Guard) {
       }
       if (focused instanceof HTMLElement && root.contains(focused)) focused.focus({ preventScroll: true })
     } catch (error) {
+      if (signal?.aborted) return
       // A transient polling failure should not replace a visible form or draft.
       if (rendered) {
         stale.textContent = '暂未获取最新状态，正在重试。'
@@ -858,12 +908,14 @@ export function taskDetailView(id: number, guard: Guard) {
         h('button', { class: 'small secondary', type: 'button', onclick: () => void refresh() }, '重试'))
     } finally {
       loading = false
-      if (refreshRequested && root.isConnected) {
+      if (refreshRequested && !signal?.aborted && root.isConnected) {
         refreshRequested = false
         void refresh()
       }
     }
   }
+  refreshOnReturn(signal, refresh)
+  signal?.addEventListener('abort', () => clearTimeout(timer))
   void refresh()
   return root
 }

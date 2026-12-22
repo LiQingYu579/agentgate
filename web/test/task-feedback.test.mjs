@@ -33,7 +33,7 @@ async function openTask(leadStatus, extra = {}, merge = {}) {
     addEventListener(event, fn) { this['on' + event] = fn },
     toggleAttribute(name, value) { this[name] = value },
     querySelector(selector) { return nodes(this).find(n => '.' + n.class === selector) },
-    querySelectorAll: () => [], append(child) { this.children.push(child) },
+    querySelectorAll: () => [], append(...children) { this.children.push(...children) },
     scrollIntoView() {}, focus() {},
   })
   const modules = {
@@ -63,7 +63,7 @@ async function openTask(leadStatus, extra = {}, merge = {}) {
     return el?.tag ? [el, ...el.children.filter(Boolean).flatMap(nodes)] : []
   }
   return {
-    calls, nodes, settle, button: name => nodes().find(n => n.tag === 'button' && n.children.includes(name)),
+    task, calls, nodes, settle, button: name => nodes().find(n => n.tag === 'button' && n.children.includes(name)),
     async update(state, key, turn) {
       task.latest = { kind: 'changes_requested', id: 2, revision: submission.revision, created_at: 2,
         delivery: { state, receipt_key: key, turn } }
@@ -135,9 +135,13 @@ test('a remote review decision leaves an unsaved local note visible with a warni
   const note = page.nodes().find(n => n.name === 'review_note')
   note.value = '未发送的意见'
   await page.update('pending', 'first')
-  assert.ok(page.nodes().includes(note))
-  assert.equal(note.value, '未发送的意见')
-  assert.ok(page.nodes().some(n => !n.hidden && n.textContent?.includes('其他设备已更新任务')))
+  assert.ok(!page.nodes().includes(note))
+  assert.equal(page.button('评审通过'), undefined)
+  const draft = page.nodes().find(n => n['aria-label'] === '上一轮草稿（仅供复制）')
+  assert.equal(draft.readOnly, true)
+  assert.equal(draft.value, '未发送的意见')
+  assert.equal(page.nodes().find(n => n.name === 'review_note').value, '')
+  assert.equal(page.calls.length, 0)
 })
 
 test('复审只给建议，可停止后续轮次，已达上限时转人工处理', async () => {
@@ -232,4 +236,46 @@ test('cleanup requires inspection and explicit confirmation for the same archive
   const cleaned = await openTask(null, { ...archived, cleaned_at: 4 })
   assert.ok(cleaned.button('取消归档'))
   assert.equal(cleaned.button('检查能否清理'), undefined)
+})
+
+test('manual refresh keeps both added comments and unfinished line drafts on their old revision', async () => {
+  const p = await openTask()
+  const section = p.nodes().find(n => n['data-commentable'])
+  section.open = true
+  section.ontoggle()
+  await p.settle()
+  const buttons = p.nodes().filter(n => n.class === 'diff-line-button')
+  const input = p.nodes().find(n => n.class === 'diff-comment-editor').children[1]
+  buttons[0].onclick()
+  input.value = '已加入'
+  p.button('加入评审意见').onclick()
+  buttons[1].onclick()
+  input.value = '还在写'
+  const latest = { ...p.task.latest, id: 3, revision: 'c'.repeat(40) }
+  p.task.history.unshift(latest)
+  p.task.latest = latest
+  p.button('刷新').onclick()
+  await p.settle()
+  const draft = p.nodes().find(n => n.readOnly)
+  assert.match(draft.value, /guide.md:3（对比起点 b{12}）\n已加入/)
+  assert.match(draft.value, /guide.md:3（交付版 a{12}）\n还在写/)
+  assert.equal(p.nodes().find(n => n.class === 'task-history review-drafts').children.length, 0)
+  assert.equal(p.calls.length, 0)
+})
+
+test('dispatch text survives refresh and is isolated when the other device dispatches', async () => {
+  const p = await openTask(async () => ({ state: 'ready', thread: 'one' }))
+  const note = () => p.nodes().find(n => n.tag === 'textarea' && n.required)
+  note().value = '先检查文件'
+  note().oninput()
+  p.task.title = '更新'
+  p.button('刷新').onclick()
+  await p.settle()
+  assert.equal(note().value, '先检查文件')
+  p.task.can_dispatch = false
+  p.button('刷新').onclick()
+  await p.settle()
+  assert.equal(p.button('交给主做'), undefined)
+  assert.equal(p.nodes().find(n => n.readOnly).value, '先检查文件')
+  assert.equal(p.calls.length, 0)
 })

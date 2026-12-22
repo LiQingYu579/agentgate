@@ -167,6 +167,7 @@ export function chatView(id: number, guard: Guard) {
         const page = await guard(api.chat(id, signal))
         if (signal.aborted) return
         if (s.page && s.page.thread !== page.thread) throw Error('收件对话已变化，请回任务页核对')
+        done ||= Boolean(page.approved)
         if (s.waiting && page.last !== s.waiting) s.waiting = undefined
         ready = true
         draw(mergeChat(s.page, page))
@@ -204,7 +205,7 @@ export function chatView(id: number, guard: Guard) {
 
   async function tasks() {
     try {
-      const list = await guard(api.tasks())
+      const list = await guard(api.tasks(signal))
       if (signal.aborted) return
       const task = list.find(t => t.id === id)
       if (!task?.chat || !task.host_id) throw Error('请先在任务页给独立主做派工')
@@ -233,7 +234,12 @@ export function chatView(id: number, guard: Guard) {
   resize()
   s.onReceipt = () => { input.value = s.draft; buttons(); if (initialized) void refresh() }
   window.visualViewport?.addEventListener('resize', resize)
-  document.addEventListener('visibilitychange', refresh)
+  const wake = () => {
+    if (!document.hidden && !loading && initialized) void refresh()
+  }
+  document.addEventListener('visibilitychange', wake, { signal })
+  window.addEventListener('online', wake, { signal })
+  window.addEventListener('pageshow', wake, { signal })
   buttons()
   void tasks()
   return { root, dispose() {
@@ -242,6 +248,5 @@ export function chatView(id: number, guard: Guard) {
     stopWatch()
     clearTimeout(timer)
     window.visualViewport?.removeEventListener('resize', resize)
-    document.removeEventListener('visibilitychange', refresh)
   } }
 }
