@@ -27,7 +27,11 @@ export interface TmuxSession {
 }
 
 export type TaskRole = 'lead' | 'reviewer'
+export type MergeState = 'merging' | 'unknown' | 'queued' | 'checking' | 'passed' | 'failed'
 export interface MergePreview {
+  proof?: string
+  expires?: number
+  blocked?: string
   target: string
   head: string
   base: string
@@ -142,6 +146,7 @@ export interface LeadStatus {
 }
 
 export interface TaskDetail extends Task {
+  merge?: { state: MergeState; commands?: TaskReview['commands']; error?: string; started_at: number; finished_at?: number }
   history: TaskEvent[]
   review_repo?: string
   can_relay?: boolean
@@ -197,6 +202,7 @@ export interface SubmissionDiff {
 }
 
 export interface WorkbenchTask extends Task {
+  merge_state?: MergeState
   review_state?: TaskReview['state']
   review_verdict?: TaskReview['verdict']
   delivery_state?: TaskDelivery['state']
@@ -268,6 +274,10 @@ export const api = {
   dispatchTask: (id: number, note: string, thread: string) => request<{ id: number }>('POST', `/api/tasks/${id}/dispatch`, { note, thread }),
   feedbackDelivery: (id: number, event: number, key: string, action: 'retry' | 'check') =>
     request<{ ok: boolean }>('POST', `/api/tasks/${id}/feedback-delivery`, { event, receipt_key: key, action }),
+  confirmMerge: (id: number, event: number, p: MergePreview) =>
+    request<{ merged: boolean }>('POST', `/api/tasks/${id}/merge`, {
+      event, revision: p.revision, target: p.target, head: p.head, expires: p.expires, proof: p.proof, confirm: true,
+    }),
   mergePreview: (id: number, event: number, revision: string) =>
     request<MergePreview>('POST', `/api/tasks/${id}/merge-preview`, { event, revision }),
   prepareWorktree: (id: number) => request<TaskWorktree>('POST', `/api/tasks/${id}/worktree`),

@@ -187,5 +187,24 @@ func (s *Server) handleMergePreview(w http.ResponseWriter, r *http.Request, u *s
 		return
 	}
 	w.Header().Set("Cache-Control", "no-store")
-	writeJSON(w, 200, result)
+	offer := mergeOffer{Preview: result}
+	if latest.Latest.Kind == "approved" {
+		eligible, err := s.store.EligibleMerge(ctx, u.ID, s.cfg.RelayHost, latest, false)
+		if err != nil {
+			s.internalError(w, err)
+			return
+		}
+		switch {
+		case !eligible:
+			offer.Blocked = "已受理合并或缺少这次交付的网关自测记录，请核对后在电脑上处理。"
+		case result.Moved:
+			offer.Blocked = "目标已偏离任务起点。请基于最新目标重新交付并评审。"
+		case result.Dirty || result.TaskDirty || len(result.Conflicts) > 0:
+			offer.Blocked = "请先处理工作区改动或冲突，再重新预演。"
+		default:
+			offer.Expires = time.Now().Add(5 * time.Minute).Unix()
+			offer.Proof = s.mergeProof(u.ID, latest, offer.Expires)
+		}
+	}
+	writeJSON(w, 200, offer)
 }

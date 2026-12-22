@@ -125,6 +125,10 @@ func (s *Server) handleHandoff(w http.ResponseWriter, r *http.Request) {
 func (s *Server) RunHandoffs(ctx context.Context) {
 	repos := s.repoPaths()
 	owner, host := s.cfg.ReviewOwner, s.cfg.RelayHost
+	if err := s.store.RecoverMerges(ctx, owner, host, repos); err != nil {
+		s.log.Printf("无法恢复合并复测队列 %v", err)
+		return
+	}
 	if err := s.store.ResetInterruptedHandoffs(ctx, owner, host, repos...); err != nil {
 		s.log.Printf("无法恢复主做自测队列: %v", err)
 		return
@@ -132,14 +136,22 @@ func (s *Server) RunHandoffs(ctx context.Context) {
 	tick := time.NewTicker(2 * time.Second)
 	defer tick.Stop()
 	for ctx.Err() == nil {
-		job, err := s.store.ClaimHandoff(ctx, owner, host, repos...)
+		job, err := s.store.ClaimMergeCheck(ctx, owner, host, repos)
+		retest := err == nil
+		if errors.Is(err, store.ErrNotFound) {
+			job, err = s.store.ClaimHandoff(ctx, owner, host, repos...)
+		}
 		if err == nil {
 			deadline, cancel := context.WithTimeout(ctx, 5*time.Minute)
 			project := s.repoProject(job.Repo)
 			commands, failure := project.Runner.RunChecks(deadline, project.Plan, job.Revision)
 			cancel()
 			save, stop := context.WithTimeout(context.Background(), 5*time.Second)
-			if err := s.store.FinishHandoff(save, owner, host, job.Repo, job, commands, failure); err != nil {
+			if retest {
+				if err := s.store.FinishMergeCheck(save, job.ID, commands, failure); err != nil {
+					s.log.Printf("无法保存合并复测 %d %v", job.ID, err)
+				}
+			} else if err := s.store.FinishHandoff(save, owner, host, job.Repo, job, commands, failure); err != nil {
 				s.log.Printf("无法保存主做自测 %d: %v", job.ID, err)
 			}
 			stop()

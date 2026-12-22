@@ -3,6 +3,7 @@ import { h, mount } from './dom'
 import { formatReviewReport } from './review-report'
 import { referenceLabel, submissionDiffView } from './task-diff'
 import { launchForm } from './task-launch'
+import { mergeLabel, previewPanel } from './task-merge'
 import { watchChats } from './chat'
 
 type Guard = <T>(request: Promise<T>) => Promise<T>
@@ -67,6 +68,12 @@ const workbenchGroups = [
 
 function taskListStatus(task: WorkbenchTask): { group: typeof workbenchGroups[number]['id']; label: string } {
   const kind = task.latest?.kind
+  const state = task.merge_state
+  if (state) return {
+    group: state === 'passed' ? 'done' : state === 'unknown' || state === 'failed' ? 'action' : 'working',
+    label: mergeLabel[state],
+  }
+  if (kind === 'approved' && task.target) return { group: 'action', label: '评审通过 · 待核对合并' }
   if (kind === 'approved') return { group: 'done', label: stage(task) }
   if (!task.host_id) return { group: 'action', label: '主机不可用' }
   if (kind === 'submit') {
@@ -587,42 +594,6 @@ function projectLabel(task: Task) {
   return h('span', { class: 'task-project' }, task.project, task.target ? ` → ${task.target}` : '')
 }
 
-function previewPanel(task: TaskDetail, guard: Guard) {
-  const event = task.latest
-  if (!task.target || !event || (event.kind !== 'submit' && event.kind !== 'approved')) return null
-  const output = h('div', { role: 'status', 'aria-live': 'polite' })
-  const button = h('button', { type: 'button', class: 'secondary' }, '只读合并预演')
-  button.addEventListener('click', async () => {
-    if (button.disabled) return
-    button.disabled = true
-    mount(output, h('p', { class: 'hint' }, '正在临时副本中检查合并冲突…'))
-    try {
-      const p = await guard(api.mergePreview(task.id, event.id, event.revision))
-      const warnings = [
-        p.moved ? '目标分支已移动，请核对新增或改写的提交。' : '',
-        p.dirty ? '目标目录有未提交的改动，本次未计入。' : '',
-        p.task_dirty ? '任务目录有未提交的改动，本次仅检查已交付的版本。' : '',
-      ].filter(Boolean)
-      const conflicts = p.conflicts.length
-      mount(output,
-        h('strong', { class: conflicts || warnings.length ? 'preview-warning' : 'preview-clear' },
-          conflicts ? `有冲突 · ${conflicts} 个文件` : warnings.length ? '提交间无冲突，仍需核对' : '提交间无冲突'),
-        ...warnings.map(note => h('p', {}, note)),
-        ...(conflicts ? [h('ul', {}, ...p.conflicts.map(path => h('li', {}, h('code', {}, path))))] : []),
-        h('p', { class: 'hint' }, `起点 ${p.base.slice(0, 12)} · 目标 ${p.head.slice(0, 12)} · 交付 ${p.revision.slice(0, 12)}`),
-        h('small', { class: 'hint' }, `检查于 ${new Date().toLocaleTimeString()}，分支变化后请重新预演。`))
-    } catch (err) {
-      mount(output, h('p', { class: 'error' }, err instanceof Error ? err.message : String(err)))
-    } finally {
-      button.disabled = false
-      button.textContent = '重新预演'
-    }
-  })
-  return h('div', { class: 'merge-preview' },
-    h('div', { class: 'task-actions' }, button,
-      h('span', { class: 'hint' }, `对比本地 ${task.target}，不会合并或推送。`)), output)
-}
-
 function worktreeDetails(task: TaskDetail) {
   const workspace = task.worktree
   if (!workspace) return null
@@ -727,7 +698,7 @@ function taskProgress(task: TaskDetail, attempt?: TaskHandoff, submission?: Task
     review ? timing('评审排队', submission?.created_at, review.started_at ?? review.finished_at, review.state === 'queued') : null,
     timing('独立评审', review?.started_at, review?.finished_at, review?.state === 'running'),
   ].filter((node) => node !== null)
-  const status = attempt && (active || attempt.state === 'failed') ? handoffText[attempt.state] :
+  const status = task.merge ? mergeLabel[task.merge.state] : attempt && (active || attempt.state === 'failed') ? handoffText[attempt.state] :
     waiting && returned ? (delivery?.state === 'sent' ? '等主做修改' : '评审意见已保存') :
     waiting && delivery && delivery.state !== 'sent' && delivery.state !== 'superseded' ? deliveryStatus(delivery) :
     latest ? stage(task) : dispatch?.state === 'sent' ? '等主做交付' :
@@ -797,12 +768,12 @@ export function taskDetailView(id: number, guard: Guard) {
         : job.after_event === (latest?.id ?? 0) && job.state !== 'superseded')
       const active = attempt?.state === 'running' || attempt?.state === 'queued'
       const dispatch = task.dispatches?.[0]
-      const shouldPoll = task.handoff_command || active || reviewPending(latest?.review) ||
+      const shouldPoll = (task.merge && ['merging', 'queued', 'checking'].includes(task.merge.state)) || task.handoff_command || active || reviewPending(latest?.review) ||
         latest?.delivery?.state === 'pending' || latest?.delivery?.state === 'sending' || latest?.delivery?.state === 'sent' || latest?.delivery?.state === 'unknown' ||
         dispatch?.state === 'pending' || dispatch?.state === 'sending'
       if (shouldPoll) {
         schedule(3000)
-      } else if (latest?.kind === 'submit' || latest?.kind === 'changes_requested') {
+      } else if (latest?.kind === 'submit' || latest?.kind === 'changes_requested' || (latest?.kind === 'approved' && task.target && !task.merge)) {
         schedule(5000)
       }
       stale.hidden = true
@@ -832,7 +803,8 @@ export function taskDetailView(id: number, guard: Guard) {
           task.can_relay && (latest?.kind === 'changes_requested' || (!latest && dispatch && dispatch.state !== 'failed'))
             ? leadCheck(task, guard) : null,
           feedbackProgress(task, attempt, guard, refresh),
-          previewPanel(task, guard),
+          previewPanel(task, guard, refresh),
+          commandResults(task.merge?.commands, '合并后复测命令及退出码', 'merge-checks'),
           worktreeDetails(task),
           dispatchSection(task, guard, refresh),
           commandResults(attempt?.commands, '交付检查及退出码', `check-${attempt?.id}`),

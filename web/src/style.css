@@ -862,3 +862,15 @@ button.danger {
 .merge-preview .hint { min-width: 0; }
 .preview-warning { color: var(--danger); }
 .preview-clear { color: var(--ok); }
+
+.merge-confirm {
+  display: grid;
+  gap: .45rem;
+  margin-top: .85rem;
+  padding-top: .85rem;
+  border-top: 1px solid var(--line);
+}
+.merge-confirm button { justify-self: start; min-height: 44px; margin-top: .4rem; }
+@media (max-width: 520px) {
+  .merge-confirm button { width: 100%; }
+}

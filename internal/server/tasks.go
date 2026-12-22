@@ -177,8 +177,14 @@ func (s *Server) handleGetTask(w http.ResponseWriter, r *http.Request, u *store.
 	if runner := s.taskRunner(task.Workspace); task.ReviewAgent != "manual" && runner != nil && s.cfg.ReviewOwner == u.ID {
 		reviewRepo = filepath.Base(runner.Repo)
 	}
+	receipt, err := s.store.MergeReceipt(r.Context(), u.ID, id)
+	if err != nil {
+		s.internalError(w, err)
+		return
+	}
 	writeJSON(w, http.StatusOK, struct {
 		store.Task
+		Merge          *store.MergeReceipt    `json:"merge,omitempty"`
 		History        []store.TaskEvent      `json:"history"`
 		ReviewRepo     string                 `json:"review_repo,omitempty"`
 		CanRelay       bool                   `json:"can_relay,omitempty"`
@@ -189,7 +195,7 @@ func (s *Server) handleGetTask(w http.ResponseWriter, r *http.Request, u *store.
 		Worktree       *taskWorktree          `json:"worktree,omitempty"`
 		ReviewItems    []store.TaskReviewItem `json:"review_items,omitempty"`
 		PendingLaunch  *pendingLaunch         `json:"pending_launch,omitempty"`
-	}{task, history, reviewRepo, s.canRelay(u.ID, task), command, handoffs, canDispatch && task.Latest == nil, dispatches, workspace, items, pending})
+	}{task, receipt, history, reviewRepo, s.canRelay(u.ID, task), command, handoffs, canDispatch && task.Latest == nil, dispatches, workspace, items, pending})
 }
 
 func (s *Server) handleLeadStatus(w http.ResponseWriter, r *http.Request, u *store.User) {

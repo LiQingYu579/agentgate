@@ -81,6 +81,7 @@ type Server struct {
 	terms   *term.Manager
 	push    *pushService
 
+	mergeKey   [32]byte
 	setupMu    sync.Mutex
 	worktreeMu sync.Mutex
 	launchMu   sync.Mutex
@@ -96,13 +97,18 @@ func New(cfg Config) *Server {
 	if idle <= 0 {
 		idle = 12 * time.Hour
 	}
+	var key [32]byte
+	if _, err := rand.Read(key[:]); err != nil {
+		panic(err)
+	}
 	return &Server{
-		cfg:     cfg,
-		store:   cfg.Store,
-		vault:   cfg.Vault,
-		limiter: auth.NewLimiter(5, 15*time.Minute), // 15 分钟内最多失败 5 次
-		log:     lg,
-		terms:   term.NewManager(idle),
+		mergeKey: key,
+		cfg:      cfg,
+		store:    cfg.Store,
+		vault:    cfg.Vault,
+		limiter:  auth.NewLimiter(5, 15*time.Minute), // 15 分钟内最多失败 5 次
+		log:      lg,
+		terms:    term.NewManager(idle),
 	}
 }
 
@@ -142,6 +148,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("GET /api/tasks/{id}/chat", s.requireUser(s.handleChat))
 	mux.HandleFunc("POST /api/tasks/{id}/chat", s.requireUser(s.handleChat))
 	mux.HandleFunc("POST /api/tasks/{id}/feedback-delivery", s.requireUser(s.handleFeedbackDelivery))
+	mux.HandleFunc("POST /api/tasks/{id}/merge", s.requireUser(s.handleMerge))
 	mux.HandleFunc("POST /api/tasks/{id}/merge-preview", s.requireUser(s.handleMergePreview))
 	mux.HandleFunc("POST /api/tasks/{id}/worktree", s.requireUser(s.handlePrepareWorktree))
 	mux.HandleFunc("GET /api/push/config", s.requireUser(s.handlePushConfig))

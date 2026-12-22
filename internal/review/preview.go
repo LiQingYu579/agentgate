@@ -76,20 +76,32 @@ func dirty(ctx context.Context, dir string) (bool, error) {
 	return len(data) > 0, nil
 }
 
-func (r *Runner) targetDirty(ctx context.Context, name string) (bool, error) {
+func (r *Runner) targetDirs(ctx context.Context, name string) ([]string, error) {
+	var dirs []string
 	data, err := git(ctx, r.Repo, "worktree", "list", "--porcelain", "-z")
 	if err != nil {
-		return false, errors.New("无法核对目标工作目录")
+		return nil, errors.New("无法核对目标工作目录")
 	}
 	for _, record := range strings.Split(string(data), "\x00\x00") {
 		fields := strings.Split(record, "\x00")
 		for _, f := range fields {
 			if f == "branch refs/heads/"+name && strings.HasPrefix(fields[0], "worktree ") {
-				changed, err := dirty(ctx, strings.TrimPrefix(fields[0], "worktree "))
-				if changed || err != nil {
-					return changed, err
-				}
+				dirs = append(dirs, strings.TrimPrefix(fields[0], "worktree "))
 			}
+		}
+	}
+	return dirs, nil
+}
+
+func (r *Runner) targetDirty(ctx context.Context, name string) (bool, error) {
+	dirs, err := r.targetDirs(ctx, name)
+	if err != nil {
+		return false, err
+	}
+	for _, d := range dirs {
+		changed, e := dirty(ctx, d)
+		if changed || e != nil {
+			return changed, e
 		}
 	}
 	return false, nil

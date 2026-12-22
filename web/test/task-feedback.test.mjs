@@ -12,8 +12,12 @@ const { outputText: diffCode } = ts.transpileModule(await readFile(new URL('../s
   compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 },
 })
 
+const { outputText: mergeCode } = ts.transpileModule(await readFile(new URL('../src/task-merge.ts', import.meta.url), 'utf8'), {
+  compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 },
+})
+
 // Exercise the task view with a controlled server snapshot and polling clock.
-async function openTask(leadStatus, extra = {}) {
+async function openTask(leadStatus, extra = {}, merge = {}) {
   const submission = { kind: 'submit', id: 1, revision: 'a'.repeat(40), created_at: 1 }
   const task = { id: 7, title: 'QA', lead: { name: 'main' }, reviewer: {}, can_relay: true,
     latest: submission, history: [submission], ...extra }
@@ -29,7 +33,7 @@ async function openTask(leadStatus, extra = {}) {
     scrollIntoView() {}, focus() {},
   })
   const modules = {
-    './api': { api: { task: async () => task, stopRework: async id => { calls.push(id); task.rework_stopped = true }, leadStatus, dispatchTask: async (...args) => calls.push(args),
+    './api': { api: { ...merge.api, task: async () => task, stopRework: async id => { calls.push(id); task.rework_stopped = true }, leadStatus, dispatchTask: async (...args) => calls.push(args),
       feedbackDelivery: async (...args) => calls.push(args),
       submissionDiff: async () => ({ base: 'b'.repeat(40), revision: submission.revision,
         files: [{path: 'guide.md', added: 1, deleted: 1}],
@@ -37,7 +41,9 @@ async function openTask(leadStatus, extra = {}) {
     './dom': { h, mount: (parent, ...children) => { parent.children = children } },
     './review-report': {},
     './task-diff': {},
+    './task-merge': {},
   }
+  vm.runInNewContext(mergeCode, { exports: modules['./task-merge'], require: name => modules[name], window: { confirm: merge.confirm } })
   vm.runInNewContext(diffCode, { exports: modules['./task-diff'], require: name => modules[name] })
   const exports = {}
   vm.runInNewContext(outputText, {
@@ -143,5 +149,46 @@ test('复审只给建议，可停止后续轮次，已达上限时转人工处�
       assert.deepEqual(ui.calls, [7])
       assert.ok(!ui.button('关闭后续自动返工'))
     }
+  }
+})
+
+test('只有本轮已批准的干净预演显示合并入口，取消不执行，连点只提交一次', async () => {
+  const clean = { revision: 'a'.repeat(40), base: 'b'.repeat(40), head: 'b'.repeat(40), target: 'practice',
+    moved: false, dirty: false, task_dirty: false, conflicts: [], proof: 'proof', expires: 123 }
+  let accepted = false
+  const calls = []
+  async function view(changes, kind = 'approved') {
+    const latest = { kind, revision: clean.revision, id: 2 }
+    const page = await openTask(null, { latest, history: [latest], project: '例子', target: 'practice' }, {
+      confirm: () => accepted,
+      api: {
+        mergePreview: async () => ({ ...clean, ...changes }),
+        confirmMerge: async (id, event, p) => { calls.push([id, event, p.target, p.proof]) },
+      },
+    })
+    await page.button('只读合并预演').onclick()
+    return page.button('确认合并并复测')
+  }
+  assert.ok(!await view({}, 'submit'))
+  for (const invalid of [{ dirty: true }, { task_dirty: true }, { moved: true }, { conflicts: ['a'] },
+    { revision: 'old' }, { target: 'other' }, { proof: undefined }, { blocked: '缺少自测' }]) {
+    assert.ok(!await view(invalid))
+  }
+  const submit = await view({})
+  await submit.onclick()
+  assert.deepEqual(calls, [])
+  accepted = true
+  await Promise.all([submit.onclick(), submit.onclick()])
+  assert.deepEqual(calls, [[7, 2, 'practice', 'proof']])
+})
+
+test('回执区分合并待核对、复测失败与成功，已有回执不再提供合并按钮', async () => {
+  for (const [state, label] of [['unknown','合并结果待核对'], ['failed','已合并 · 复测未通过'], ['passed','已合并 · 复测通过']]) {
+    const latest = { kind: 'approved', revision: 'a'.repeat(40), id: 2 }
+    const page = await openTask(null, { latest, history: [latest], project: '例子', target: 'practice',
+      merge: { state, started_at: 100, commands: [{ command: 'git diff --check', exit_code: 1 }] } })
+    assert.ok(page.nodes().some(n => n.children.includes(label)))
+    assert.ok(!page.button('只读合并预演'))
+    assert.ok(!page.button('确认合并并复测'))
   }
 })

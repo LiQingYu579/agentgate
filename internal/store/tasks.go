@@ -173,6 +173,7 @@ type TaskWorkspace struct {
 }
 
 type WorkbenchTask struct {
+	MergeState string `json:"merge_state,omitempty"`
 	Task
 	ReviewVerdict string `json:"review_verdict,omitempty"`
 	ReviewState   string `json:"review_state,omitempty"`
@@ -271,7 +272,8 @@ func (s *Store) CreateTaskWithLaunch(ctx context.Context, owner, hostID int64, t
 
 func (s *Store) ListTasks(ctx context.Context, owner int64) ([]WorkbenchTask, error) {
 	rows, err := s.db.QueryContext(ctx, `SELECT `+taskColumns+`,
-		COALESCE(r.state, ''), COALESCE(r.verdict,''), COALESCE(f.state, ''), COALESCE(d.state, ''), COALESCE(h.state, '')`+taskFrom+`
+		COALESCE(r.state, ''), COALESCE(r.verdict,''), COALESCE(f.state, ''), COALESCE(d.state, ''), COALESCE(h.state, ''),COALESCE(m.state,'')`+taskFrom+`
+ LEFT JOIN task_merges m ON m.task_id=t.id
 		LEFT JOIN task_reviews r ON r.submission_id = e.id
 		LEFT JOIN task_deliveries f ON f.event_id = e.id
 		LEFT JOIN task_dispatches d ON d.id = (
@@ -287,7 +289,7 @@ func (s *Store) ListTasks(ctx context.Context, owner int64) ([]WorkbenchTask, er
 	tasks := []WorkbenchTask{}
 	for rows.Next() {
 		var item WorkbenchTask
-		task, err := scanTask(rows, &item.ReviewState, &item.ReviewVerdict, &item.DeliveryState, &item.DispatchState, &item.HandoffState)
+		task, err := scanTask(rows, &item.ReviewState, &item.ReviewVerdict, &item.DeliveryState, &item.DispatchState, &item.HandoffState, &item.MergeState)
 		if err != nil {
 			return nil, err
 		}
