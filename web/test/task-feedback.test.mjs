@@ -12,6 +12,10 @@ const { outputText: diffCode } = ts.transpileModule(await readFile(new URL('../s
   compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 },
 })
 
+const { outputText: archiveCode } = ts.transpileModule(await readFile(new URL('../src/task-archive.ts', import.meta.url), 'utf8'), {
+  compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 },
+})
+
 const { outputText: mergeCode } = ts.transpileModule(await readFile(new URL('../src/task-merge.ts', import.meta.url), 'utf8'), {
   compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 },
 })
@@ -42,7 +46,9 @@ async function openTask(leadStatus, extra = {}, merge = {}) {
     './review-report': {},
     './task-diff': {},
     './task-merge': {},
+    './task-archive': {},
   }
+  vm.runInNewContext(archiveCode, { exports: modules['./task-archive'], require: name => modules[name], window: { confirm: merge.confirm } })
   vm.runInNewContext(mergeCode, { exports: modules['./task-merge'], require: name => modules[name], window: { confirm: merge.confirm } })
   vm.runInNewContext(diffCode, { exports: modules['./task-diff'], require: name => modules[name] })
   const exports = {}
@@ -191,4 +197,39 @@ test('回执区分合并待核对、复测失败与成功，已有回执不再�
     assert.ok(!page.button('只读合并预演'))
     assert.ok(!page.button('确认合并并复测'))
   }
+})
+
+const approved = { kind: 'approved', id: 2, revision: 'a'.repeat(40), created_at: 2 }
+const mergedTask = { latest: approved, history: [approved], merge: { state: 'passed', started_at: 1 },
+  worktree: { ready: true, directory: '/tmp/task-7', branch: 'agentgate/task-7', base: 'b'.repeat(40) } }
+
+test('only retested merges offer archive and archiving does not remove files', async () => {
+  const failed = await openTask(null, { ...mergedTask, merge: { state: 'failed' } })
+  assert.equal(failed.button('归档任务'), undefined)
+  const calls = []
+  const page = await openTask(null, mergedTask, { api: { archive: async (id, body) => calls.push([id, body]) } })
+  assert.equal(page.button('检查能否清理'), undefined)
+  await page.button('归档任务').onclick()
+  assert.deepEqual(JSON.parse(JSON.stringify(calls)), [[7, { event: 2, revision: approved.revision, version: 0, archive: true }]])
+})
+
+test('cleanup requires inspection and explicit confirmation for the same archive', async () => {
+  const calls = []
+  let accept = false
+  const archived = { ...mergedTask, archived_at: 3, archive_version: 1 }
+  const page = await openTask(null, archived, { confirm: () => accept, api: {
+    checkCleanup: async () => ({ ...archived.worktree, proof: 'once', expires: 123 }),
+    cleanup: async (id, body) => calls.push([id, body]),
+  } })
+  assert.equal(page.button('确认清理工作目录'), undefined)
+  await page.button('检查能否清理').onclick()
+  const remove = page.button('确认清理工作目录')
+  await remove.onclick()
+  assert.equal(calls.length, 0)
+  accept = true
+  await Promise.all([remove.onclick(), remove.onclick()])
+  assert.deepEqual(JSON.parse(JSON.stringify(calls)), [[7, { event: 2, revision: approved.revision, version: 1, proof: 'once', expires: 123, confirm: true }]])
+  const cleaned = await openTask(null, { ...archived, cleaned_at: 4 })
+  assert.ok(cleaned.button('取消归档'))
+  assert.equal(cleaned.button('检查能否清理'), undefined)
 })

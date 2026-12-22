@@ -3,6 +3,7 @@ import { h, mount } from './dom'
 import { formatReviewReport } from './review-report'
 import { referenceLabel, submissionDiffView } from './task-diff'
 import { launchForm } from './task-launch'
+import { archivePanel } from './task-archive'
 import { mergeLabel, previewPanel } from './task-merge'
 import { watchChats } from './chat'
 
@@ -64,10 +65,12 @@ const workbenchGroups = [
   { id: 'action', title: '等你处理' },
   { id: 'working', title: '进行中' },
   { id: 'done', title: '已完成' },
+  { id: 'archived', title: '已归档' },
 ] as const
 
 function taskListStatus(task: WorkbenchTask): { group: typeof workbenchGroups[number]['id']; label: string } {
   const kind = task.latest?.kind
+  if (task.archived_at) return { group: 'archived', label: task.cleaning ? '清理待核对' : task.cleaned_at ? '已清理目录' : '已归档' }
   const state = task.merge_state
   if (state) return {
     group: state === 'passed' ? 'done' : state === 'unknown' || state === 'failed' ? 'action' : 'working',
@@ -107,9 +110,9 @@ function renderWorkbench(tasks: WorkbenchTask[]) {
         h('span', { class: 'task-role' }, h('span', { class: 'name' }, task.title),
           projectLabel(task), h('span', { class: 'hint mono' }, task.lead.name)),
         h('span', { class: 'workbench-status' }, label)),
-      task.chat ? h('a', { class: 'chat-open', 'data-chat': id === 'done' ? undefined : String(task.id), href: `#/tasks/${task.id}/chat` }, '聊天') : null)))
-    if (id === 'done') {
-      return [h('section', { class: 'card workbench-group' }, disclosure(`${title}（${group.length}）`, 'workbench-done', rows))]
+      task.chat ? h('a', { class: 'chat-open', 'data-chat': id === 'done' || id === 'archived' ? undefined : String(task.id), href: `#/tasks/${task.id}/chat` }, '聊天') : null)))
+    if (id === 'done' || id === 'archived') {
+      return [h('section', { class: 'card workbench-group' }, disclosure(`${title}（${group.length}）`, `workbench-${id}`, rows))]
     }
     return [h('section', { class: 'workbench-group', 'data-group': id }, h('h2', {}, `${title}（${group.length}）`), rows)]
   })
@@ -148,10 +151,11 @@ export function tasksView(guard: Guard, go: (hash: string) => void) {
       if (key === rendered) return
       if (!rendered && tasks.length === 0) create.open = true
       rendered = key
-      const doneOpen = list.querySelector<HTMLDetailsElement>('details[data-disclosure="workbench-done"]')?.open
+      const opened = new Set(Array.from(list.querySelectorAll<HTMLDetailsElement>('details[open]'), node => node.dataset.disclosure))
       mount(list, ...(tasks.length ? renderWorkbench(tasks) : [h('p', { class: 'hint' }, '还没有任务。')]))
-      const done = list.querySelector<HTMLDetailsElement>('details[data-disclosure="workbench-done"]')
-      if (done && doneOpen) done.open = true
+      for (const node of list.querySelectorAll<HTMLDetailsElement>('details[data-disclosure]')) {
+        if (opened.has(node.dataset.disclosure)) node.open = true
+      }
     } catch (error) {
       if (!rendered) mount(list)
       showError(err, error)
@@ -597,6 +601,7 @@ function projectLabel(task: Task) {
 function worktreeDetails(task: TaskDetail) {
   const workspace = task.worktree
   if (!workspace) return null
+  if (task.cleaned_at) return h('p', { class: 'hint' }, '保留分支 ', h('code', {}, workspace.branch))
   return disclosure(`工作目录 · ${workspace.branch}`, 'worktree',
     h('p', { class: 'hint' }, '起点 ', h('code', { title: workspace.base }, workspace.base.slice(0, 12))),
     workspace.ready ? h('p', { class: 'task-note mono' }, workspace.directory) :
@@ -768,7 +773,7 @@ export function taskDetailView(id: number, guard: Guard) {
         : job.after_event === (latest?.id ?? 0) && job.state !== 'superseded')
       const active = attempt?.state === 'running' || attempt?.state === 'queued'
       const dispatch = task.dispatches?.[0]
-      const shouldPoll = (task.merge && ['merging', 'queued', 'checking'].includes(task.merge.state)) || task.handoff_command || active || reviewPending(latest?.review) ||
+      const shouldPoll = task.cleaning || (task.merge && ['merging', 'queued', 'checking'].includes(task.merge.state)) || task.handoff_command || active || reviewPending(latest?.review) ||
         latest?.delivery?.state === 'pending' || latest?.delivery?.state === 'sending' || latest?.delivery?.state === 'sent' || latest?.delivery?.state === 'unknown' ||
         dispatch?.state === 'pending' || dispatch?.state === 'sending'
       if (shouldPoll) {
@@ -805,6 +810,7 @@ export function taskDetailView(id: number, guard: Guard) {
           feedbackProgress(task, attempt, guard, refresh),
           previewPanel(task, guard, refresh),
           commandResults(task.merge?.commands, '合并后复测命令及退出码', 'merge-checks'),
+          archivePanel(task, guard, refresh),
           worktreeDetails(task),
           dispatchSection(task, guard, refresh),
           commandResults(attempt?.commands, '交付检查及退出码', `check-${attempt?.id}`),
@@ -812,7 +818,7 @@ export function taskDetailView(id: number, guard: Guard) {
           reviewItemsPanel(task, submission, editableSubmission !== undefined, guard, refresh),
           latest?.kind === 'submit' ? manualForm?.element : null,
           submission?.review ? reviewResult(submission.review, submission.id) : null),
-        task.pending_launch ? null : h('section', { class: 'card task-tools' },
+        task.pending_launch || task.cleaned_at ? null : h('section', { class: 'card task-tools' },
           roleCard(task, 'lead', '主做'),
           disclosure('手动交接', 'tools',
             roleCard(task, 'reviewer', '评审'),

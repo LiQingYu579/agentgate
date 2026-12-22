@@ -145,6 +145,7 @@ type TaskSession struct {
 }
 
 type Task struct {
+	Archive
 	Project       string         `json:"project,omitempty"`
 	Target        string         `json:"target,omitempty"`
 	ReworkLimit   int            `json:"rework_limit,omitempty"`
@@ -194,7 +195,7 @@ type TaskEvent struct {
 	Responses []ReviewResponse `json:"-"`
 }
 
-const taskColumns = `t.id, t.title, t.host_id, t.lead_name, t.lead_identity,
+const taskColumns = `COALESCE(arc.generation,0), COALESCE(arc.archived_at,0), COALESCE(arc.cleaned_at,0), COALESCE(arc.cleaning,0), t.id, t.title, t.host_id, t.lead_name, t.lead_identity,
 	       t.reviewer_name, t.reviewer_identity, e.id, e.kind, e.revision, e.note, e.created_at, w.repo, w.base, COALESCE(w.target,''),
 	       COALESCE(l.model,''),COALESCE(l.effort,''),COALESCE(l.review_agent,''),COALESCE(l.review_model,''),COALESCE(l.review_effort,''),COALESCE(l.rework_limit,0),COALESCE(l.rework_stopped,0),
            (SELECT COUNT(*) FROM task_events re JOIN task_reviews rr ON rr.submission_id=re.id WHERE re.task_id=t.id AND rr.return_event<>0),
@@ -203,6 +204,7 @@ const taskColumns = `t.id, t.title, t.host_id, t.lead_name, t.lead_identity,
 
 const taskFrom = `
 	FROM tasks t
+	LEFT JOIN task_archives arc ON arc.task_id=t.id
 	LEFT JOIN task_events e ON e.id = (SELECT id FROM task_events WHERE task_id = t.id ORDER BY id DESC LIMIT 1)
 	LEFT JOIN task_workspaces w ON w.task_id = t.id
 	LEFT JOIN task_launches l ON l.task_id=t.id AND l.user_id=t.user_id`
@@ -212,7 +214,7 @@ func scanTask(row interface{ Scan(...any) error }, extra ...any) (Task, error) {
 	var task Task
 	var id, created sql.NullInt64
 	var kind, revision, note, repo, base sql.NullString
-	fields := []any{&task.ID, &task.Title, &task.HostID, &task.Lead.Name, &task.Lead.Identity,
+	fields := []any{&task.Generation, &task.ArchivedAt, &task.CleanedAt, &task.Cleaning, &task.ID, &task.Title, &task.HostID, &task.Lead.Name, &task.Lead.Identity,
 		&task.Reviewer.Name, &task.Reviewer.Identity, &id, &kind, &revision, &note, &created, &repo, &base, &task.Target, &task.LeadModel, &task.LeadEffort, &task.ReviewAgent, &task.ReviewModel, &task.ReviewEffort, &task.ReworkLimit, &task.ReworkStopped, &task.ReworkUsed, &task.ChatThread}
 	err := row.Scan(append(fields, extra...)...)
 	if errors.Is(err, sql.ErrNoRows) {
@@ -227,7 +229,7 @@ func scanTask(row interface{ Scan(...any) error }, extra ...any) (Task, error) {
 	if repo.Valid {
 		task.Workspace = &TaskWorkspace{Repo: repo.String, Base: base.String, Target: task.Target}
 	}
-	task.Chat = task.ChatThread != "" && task.HostID != nil
+	task.Chat = task.CleanedAt == 0 && task.ChatThread != "" && task.HostID != nil
 	return task, nil
 }
 

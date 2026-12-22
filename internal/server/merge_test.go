@@ -2,6 +2,7 @@ package server
 
 import (
 	"context"
+	"errors"
 	"os"
 	"path/filepath"
 	"testing"
@@ -11,6 +12,18 @@ import (
 	"github.com/LiQingYu579/agentgate/internal/review"
 	"github.com/LiQingYu579/agentgate/internal/store"
 )
+
+type archiveRelay struct {
+	*relay.Local
+	busy bool
+}
+
+func (a *archiveRelay) CheckIdle(context.Context, string, string, string) error {
+	if a.busy {
+		return errors.New("busy")
+	}
+	return nil
+}
 
 func TestConfirmedMerge(t *testing.T) {
 	for _, mode := range []string{"checked-out", "other-branch", "unverified", "interrupted"} {
@@ -94,6 +107,7 @@ func TestConfirmedMerge(t *testing.T) {
 			req["event"] = approved.ID
 			offer := post(path+"-preview", req, 200)
 			if mode == "unverified" {
+				post("tasks/1/archive", map[string]any{"event": approved.ID, "revision": rev, "archive": true}, 409)
 				if offer["proof"] != nil || offer["blocked"] == nil {
 					t.Fatal(offer)
 				}
@@ -184,6 +198,75 @@ func TestConfirmedMerge(t *testing.T) {
 					tasks, err := e.store.ListTasks(ctx, 1)
 					if err != nil || len(tasks) != 1 || tasks[0].MergeState != expected {
 						t.Fatal(tasks, err)
+					}
+					const archive = "tasks/1/archive"
+					const cleanup = "tasks/1/cleanup"
+					action := map[string]any{"event": approved.ID, "revision": rev, "version": 0, "archive": true}
+					if expected == "failed" {
+						post(archive, action, 409)
+						return
+					}
+					post(cleanup, map[string]any{"event": approved.ID, "revision": rev}, 409)
+					if err := e.store.SetArchived(ctx, 2, id, approved.ID, 0, true); !errors.Is(err, store.ErrTaskConflict) {
+						t.Fatal("wrong owner", err)
+					}
+					post(archive, action, 200)
+					post(archive, action, 409)
+					tasks, err = e.store.ListTasks(ctx, 1)
+					if err != nil || tasks[0].ArchivedAt == 0 || tasks[0].Generation != 1 {
+						t.Fatal(tasks, err)
+					}
+					guard := &archiveRelay{Local: &relay.Local{}, busy: true}
+					s.cfg.Relay = guard
+					check := map[string]any{"event": approved.ID, "revision": rev, "version": 1}
+					post(cleanup, check, 409)
+					guard.busy = false
+					probe := post(cleanup, check, 200)
+					check["confirm"] = true
+					post(cleanup, check, 409)
+					check["proof"], check["expires"] = probe["proof"], probe["expires"]
+					action["version"], action["archive"] = 1, false
+					post(archive, action, 200)
+					action["version"], action["archive"] = 2, true
+					post(archive, action, 200)
+					check["version"] = 3
+					post(cleanup, check, 409)
+					check["confirm"] = false
+					probe = post(cleanup, check, 200)
+					check["proof"], check["expires"], check["confirm"] = probe["proof"], probe["expires"], true
+					guard.busy = true
+					post(cleanup, check, 409)
+					guard.busy = false
+					for _, name := range []string{"marker", "notes", "ignored.tmp"} {
+						if name == "ignored.tmp" {
+							run(repo, "config", "core.excludesfile", filepath.Join(root, "ignore"))
+							write(root, "ignore", "ignored.tmp")
+						}
+						write(w.Directory, name, "keep")
+						post(cleanup, check, 409)
+						if got, err := os.ReadFile(filepath.Join(w.Directory, name)); err != nil || string(got) != "keep\n" {
+							t.Fatal("lost file", err)
+						}
+						if name == "marker" {
+							run(w.Directory, "restore", "marker")
+						} else if err := os.Remove(filepath.Join(w.Directory, name)); err != nil {
+							t.Fatal(err)
+						}
+					}
+					run(repo, "worktree", "lock", w.Directory)
+					post(cleanup, check, 409)
+					run(repo, "worktree", "unlock", w.Directory)
+					post(cleanup, check, 200)
+					post(cleanup, check, 409)
+					if _, err := os.Lstat(w.Directory); !os.IsNotExist(err) || run(repo, "rev-parse", w.Branch) != rev || run(repo, "rev-parse", "main") != rev {
+						t.Fatal("directory or refs", err)
+					}
+					action["version"], action["archive"] = 3, false
+					post(archive, action, 200)
+					final, err := e.store.GetTask(ctx, 1, id)
+					history, herr := e.store.TaskHistory(ctx, 1, id)
+					if err != nil || herr != nil || len(history) != 2 || final.CleanedAt == 0 || final.ArchivedAt != 0 || final.Cleaning {
+						t.Fatal(final, err, herr)
 					}
 					return
 				}

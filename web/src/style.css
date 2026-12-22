@@ -874,3 +874,9 @@ button.danger {
 @media (max-width: 520px) {
   .merge-confirm button { width: 100%; }
 }
+
+.task-archive { margin-block: 1rem; padding: .9rem; border: 1px solid var(--line); border-radius: .75rem; }
+.task-archive p { margin: .5rem 0 .75rem; line-height: 1.55; }
+.task-archive code { display: block; overflow-wrap: anywhere; margin-bottom: .75rem; }
+.task-archive button { min-height: 44px; }
+.task-archive button.secondary.archive-remove { border-color: var(--danger); color: var(--danger); }

@@ -111,7 +111,13 @@ interface ReviewChoice {
   review_effort?: string
 }
 
+interface ArchiveIdentity { event: number; revision: string; version: number }
+
 export interface Task extends ReviewChoice {
+  archive_version?: number
+  archived_at?: number
+  cleaned_at?: number
+  cleaning?: boolean
   project?: string
   target?: string
   rework_used?: number
@@ -278,6 +284,12 @@ export const api = {
     request<{ merged: boolean }>('POST', `/api/tasks/${id}/merge`, {
       event, revision: p.revision, target: p.target, head: p.head, expires: p.expires, proof: p.proof, confirm: true,
     }),
+  archive: (id: number, data: ArchiveIdentity & { archive: boolean }) =>
+    request<{ archived: boolean }>('POST', `/api/tasks/${id}/archive`, data),
+  checkCleanup: (id: number, data: ArchiveIdentity) =>
+    request<{ directory: string; branch: string; proof: string; expires: number }>('POST', `/api/tasks/${id}/cleanup`, data),
+  cleanup: (id: number, data: ArchiveIdentity & { confirm: true; proof: string; expires: number }) =>
+    request<{ cleaned: boolean }>('POST', `/api/tasks/${id}/cleanup`, data),
   mergePreview: (id: number, event: number, revision: string) =>
     request<MergePreview>('POST', `/api/tasks/${id}/merge-preview`, { event, revision }),
   prepareWorktree: (id: number) => request<TaskWorktree>('POST', `/api/tasks/${id}/worktree`),

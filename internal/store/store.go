@@ -64,7 +64,7 @@ func Open(path string) (*Store, error) {
 	}
 	// SQLite 同一时间只允许一个写者；只开一个连接最简单，自用完全够。
 	db.SetMaxOpenConns(1)
-	if _, err := db.Exec(schema + taskSchema + mergeSchema); err != nil {
+	if _, err := db.Exec(schema + taskSchema + mergeSchema + archiveSchema); err != nil {
 		db.Close()
 		return nil, err
 	}
