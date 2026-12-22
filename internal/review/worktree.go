@@ -78,6 +78,26 @@ func (r *Runner) WorktreeHead(ctx context.Context, dir, branch, base string) (st
 	return head, nil
 }
 
+// CheckTaskBranch also checks branches retained after worktree cleanup.
+func (r *Runner) CheckTaskBranch(ctx context.Context, branch, base, revision string) error {
+	ref := "refs/heads/" + branch
+	if _, err := git(ctx, r.Repo, "show-ref", "--verify", "--quiet", ref); err != nil {
+		return errors.New("任务分支尚未创建或未恢复")
+	}
+	for _, sha := range []string{base, revision} {
+		if sha == "" {
+			continue
+		}
+		if !validRevision.MatchString(sha) {
+			return errors.New("任务提交号无效")
+		}
+		if _, err := git(ctx, r.Repo, "merge-base", "--is-ancestor", sha, ref); err != nil {
+			return errors.New("任务分支缺少起点或最近交付提交")
+		}
+	}
+	return nil
+}
+
 func (r *Runner) CleanWorktree(ctx context.Context, dir string) bool {
 	out, err := git(ctx, dir, "status", "--porcelain", "--untracked-files=normal")
 	return err == nil && len(out) == 0

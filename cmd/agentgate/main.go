@@ -42,6 +42,11 @@ func main() {
 			}
 			fmt.Println(k)
 			return
+		case "backup", "verify-backup", "restore", "doctor":
+			if err := maintenance(os.Args[1:]); err != nil {
+				log.Fatal(err)
+			}
+			return
 		case "handoff":
 			if err := handoff(os.Args[2:]); err != nil {
 				log.Fatal(err)
@@ -49,7 +54,7 @@ func main() {
 			return
 		case "serve":
 		default:
-			fmt.Fprintln(os.Stderr, "用法: agentgate [serve|genkey|version|handoff]")
+			fmt.Fprintln(os.Stderr, "用法: agentgate [serve|genkey|version|handoff|backup|verify-backup|restore|doctor]")
 			os.Exit(2)
 		}
 	}

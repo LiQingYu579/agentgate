@@ -11,11 +11,17 @@ import (
 	"crypto/rand"
 	"encoding/base64"
 	"errors"
+	"fmt"
 	"strings"
 )
 
 // KeySize 是主密钥长度（AES-256 需要 32 字节）。
 const KeySize = 32
+
+// HostAAD 把密文绑定到主机所在的行。
+func HostAAD(id int64) []byte { return []byte(fmt.Sprintf("agentgate:host-secret:%d", id)) }
+
+const PushKeyAAD = "agentgate:vapid-private"
 
 type Vault struct {
 	aead cipher.AEAD

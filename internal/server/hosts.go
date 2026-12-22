@@ -13,6 +13,7 @@ import (
 
 	"github.com/LiQingYu579/agentgate/internal/sshx"
 	"github.com/LiQingYu579/agentgate/internal/store"
+	"github.com/LiQingYu579/agentgate/internal/vault"
 )
 
 type createHostReq struct {
@@ -75,7 +76,7 @@ func (s *Server) handleCreateHost(w http.ResponseWriter, r *http.Request, u *sto
 
 	h := &store.Host{UserID: u.ID, Name: req.Name, Address: req.Address, Port: req.Port, Username: req.Username, AuthType: req.AuthType}
 	id, err := s.store.CreateHost(r.Context(), h, func(id int64) ([]byte, error) {
-		return s.vault.Seal(secret, hostAAD(id))
+		return s.vault.Seal(secret, vault.HostAAD(id))
 	})
 	if err != nil {
 		s.internalError(w, err)
@@ -106,9 +107,6 @@ func validateHost(req *createHostReq) string {
 	}
 	return ""
 }
-
-// hostAAD 把密文绑定到主机所在的行。
-func hostAAD(id int64) []byte { return []byte(fmt.Sprintf("agentgate:host-secret:%d", id)) }
 
 func (s *Server) handleDeleteHost(w http.ResponseWriter, r *http.Request, u *store.User) {
 	id, ok := pathID(w, r)
@@ -169,7 +167,7 @@ func (s *Server) handleListSessions(w http.ResponseWriter, r *http.Request, u *s
 
 // connectHost 解密凭据并连接主机。第一次连接成功时记下主机指纹。
 func (s *Server) connectHost(ctx context.Context, u *store.User, h *store.Host) (*ssh.Client, error) {
-	secret, err := s.vault.Open(h.Secret, hostAAD(h.ID))
+	secret, err := s.vault.Open(h.Secret, vault.HostAAD(h.ID))
 	if err != nil {
 		return nil, fmt.Errorf("解密凭据失败: %w", err)
 	}

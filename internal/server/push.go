@@ -17,6 +17,7 @@ import (
 
 	"github.com/LiQingYu579/agentgate/internal/store"
 	"github.com/LiQingYu579/agentgate/internal/term"
+	"github.com/LiQingYu579/agentgate/internal/vault"
 	webpush "github.com/SherClockHolmes/webpush-go"
 )
 
@@ -40,8 +41,6 @@ type pushService struct {
 	auth                     map[string]cachedAuthorization // only accessed by the delivery loop
 }
 
-var pushKeyAAD = []byte("agentgate:vapid-private")
-
 // ConfigurePush is called before accepting requests, with a trusted public HTTPS origin.
 func (s *Server) ConfigurePush(ctx context.Context, subject string) error {
 	public, sealed, err := s.store.PushIdentity(ctx)
@@ -50,7 +49,7 @@ func (s *Server) ConfigurePush(ctx context.Context, subject string) error {
 		if e != nil {
 			return e
 		}
-		secret, e := s.vault.Seal([]byte(private), pushKeyAAD)
+		secret, e := s.vault.Seal([]byte(private), []byte(vault.PushKeyAAD))
 		if e != nil {
 			return e
 		}
@@ -62,7 +61,7 @@ func (s *Server) ConfigurePush(ctx context.Context, subject string) error {
 	if err != nil {
 		return err
 	}
-	private, err := s.vault.Open(sealed, pushKeyAAD)
+	private, err := s.vault.Open(sealed, []byte(vault.PushKeyAAD))
 	if err != nil {
 		return err
 	}
