@@ -5,7 +5,7 @@
 import './style.css'
 import './workspace.css'
 import { attachWorkspace, clearTabs, decorateBoard } from './workspace'
-import { startView } from './start'
+import { startView, clearStartDrafts } from './start'
 import { api, ApiError, type Host, type User } from './api'
 import { h, mount, timeAgo } from './dom'
 import { terminalView } from './terminal'
@@ -56,6 +56,7 @@ async function guarded<T>(p: Promise<T>): Promise<T> {
       rememberReturnLink()
       clearChats()
       clearTabs()
+      clearStartDrafts()
       me = null
       go('#/login')
     }
@@ -191,6 +192,7 @@ async function hostsView() {
               clearComposerDrafts()
               clearChats()
               clearTabs()
+              clearStartDrafts()
               me = null
               go('#/login')
             },

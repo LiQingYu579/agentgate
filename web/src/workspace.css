@@ -1,3 +1,9 @@
+.chat-message { min-width: 0; }
+.code-sample { background: var(--bg); border: 1px solid var(--line); border-radius: 7px; overflow: hidden; }
+.code-sample header { display: flex; align-items: center; gap: 8px; padding: 0 10px; color: var(--muted); font-size: 12px; }
+.code-sample small { margin-left: auto; }
+.chat-log .code-sample button { margin: 0; padding: 6px; background: transparent; color: inherit; }
+.code-sample pre { overflow: auto; white-space: pre; padding: 12px; margin: 0; border-top: 1px solid var(--line); font-size: 13px; }
 .thread-tabs, .split-toggle { display: none; }
 .run-progress { margin-top: 12px; }
 .run-progress > div { display: flex; justify-content: space-between; gap: 6px; padding: 3px 0; }

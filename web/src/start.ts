@@ -8,6 +8,16 @@ import './start.css'
 
 type Guard = <T>(request: Promise<T>) => Promise<T>
 
+type Draft = { text: string; key?: string; signature?: string; pending?: boolean; task?: number }
+const drafts = new Map<string, Draft>()
+let lastProject = ''
+const savedBranches = new Map<string, string>()
+export function clearStartDrafts() {
+  drafts.clear()
+  savedBranches.clear()
+  lastProject = ''
+}
+
 export function startView(guard: Guard, go: (path: string) => void, signal: AbortSignal) {
   const root = h('main', { class: 'studio' })
   const history = h('nav', { class: 'recents', 'aria-label': '最近会话' })
@@ -53,8 +63,13 @@ export function startView(guard: Guard, go: (path: string) => void, signal: Abor
       }, icon(t.chat ? MessageSquare : ListChecks), h('span', {},
         h('small', {}, t.project || t.lead.name, ' · #' + t.id), h('strong', {}, t.title)))))
       search.dispatchEvent(new Event('input'))
-      mount(actions, h('h2', {}, icon(GitPullRequest), '等你处理 · ' + pending.length),
-        ...pending.map(t => h('a', { href: link(t) }, h('span', {}, t.title), h('small', {}, taskListStatus(t).label))))
+      const running = live.filter(t => taskListStatus(t).group === 'working')
+      const group = (name: string, tasks: WorkbenchTask[], shape: typeof Terminal) =>
+        h('section', {}, h('h2', {}, icon(shape), name + ' · ' + tasks.length),
+          ...tasks.map(t => h('a', { href: link(t), title: t.title },
+            h('span', {}, h('small', {}, t.project || t.lead.name, ' · #' + t.id), h('strong', {}, t.title)),
+            h('small', {}, taskListStatus(t).label))))
+      mount(actions, group('等你处理', pending, GitPullRequest), group('进行中', running, Terminal))
     } catch (err) {
       previous = ''
       if (!signal.aborted) mount(actions, h('p', { class: 'error' }, String(err)))
@@ -98,14 +113,40 @@ export function startView(guard: Guard, go: (path: string) => void, signal: Abor
     model.onchange = syncModel
     syncModel()
     for (const p of projects ?? []) project.append(new Option(p.name, p.id))
+    if (projects?.some(p => p.id === lastProject)) project.value = lastProject
     const selected = () => projects?.find(p => p.id === project.value)
     const status = h('div', { role: 'status' })
     const send = h('button', { type: 'submit', title: '创建独立任务并派工', 'aria-label': '创建独立任务并派工' }, icon(ArrowUp))
+    let draft: Draft
+    const syncDraft = () => {
+      const name = project.value || options.project
+      savedBranches.set(name, target.value)
+      const slot = JSON.stringify([host, name, target.value])
+      draft = drafts.get(slot) ?? { text: '' }
+      drafts.set(slot, draft)
+      note.value = draft.text
+      note.readOnly = !!draft.task || !!draft.pending
+      send.disabled = note.readOnly || (!!projects && !target.value)
+      status.textContent = draft.pending ? '正在确认派工状态…' : ''
+      if (draft.task && !draft.pending) {
+        status.append(h('a', { href: '#/tasks/' + draft.task }, '打开任务 #' + draft.task + ' 核对派工'),
+          h('button', { type: 'button', onclick: () => {
+            drafts.delete(slot)
+            syncDraft()
+            note.focus()
+          } }, icon(SquarePen), '另开新对话'))
+      }
+    }
+    note.oninput = () => { draft.text = note.value }
+    target.onchange = syncDraft
     const syncProject = () => {
+      lastProject = project.value
       const branches = selected()?.branches ?? []
       mount(target, ...branches.map(b => new Option(b.name, b.name)))
-      send.disabled = !!projects && !branches.length
-      status.textContent = send.disabled ? '没有可用分支' : ''
+      const saved = savedBranches.get(project.value)
+      if (branches.some(b => b.name === saved)) target.value = saved!
+      syncDraft()
+      if (projects && !branches.length) status.textContent = '没有可用分支'
     }
     project.onchange = syncProject
     syncProject()
@@ -113,7 +154,6 @@ export function startView(guard: Guard, go: (path: string) => void, signal: Abor
       projects ? icon(GitBranch) : null, projects ? target : null),
       h('div', { class: 'prompt' }, note, h('footer', {}, model, effort, reviewer, send)), status)
     mount(composer, form)
-    let key = '', signature = ''
     form.onsubmit = async event => {
       event.preventDefault()
       const text = note.value.trim()
@@ -126,17 +166,19 @@ export function startView(guard: Guard, go: (path: string) => void, signal: Abor
         ...(reviewer.value === 'manual' ? { review_agent: 'manual' as const } : {}),
       }
       const request = JSON.stringify([data, text])
-      if (signature !== request) {
-        key = Array.from(crypto.getRandomValues(new Uint8Array(16)), b => b.toString(16).padStart(2, '0')).join('')
-        signature = request
+      if (draft.signature !== request || !draft.key) {
+        draft.key = Array.from(crypto.getRandomValues(new Uint8Array(16)), b => b.toString(16).padStart(2, '0')).join('')
+        draft.signature = request
       }
+      draft.pending = true
       const controls = [project, target, model, effort, reviewer, note, send]
       controls.forEach(control => { control.disabled = true })
       status.textContent = '正在创建独立工作目录…'
       let id = 0
       try {
-        const task = await guard(api.launch(host, { ...data, key }))
+        const task = await guard(api.launch(host, { ...data, key: draft.key }))
         id = task.id
+        draft.task = id
         if (signal.aborted) return
         status.textContent = '正在连接 Codex…'
         let lead = await guard(api.leadStatus(id))
@@ -149,17 +191,25 @@ export function startView(guard: Guard, go: (path: string) => void, signal: Abor
         if (!lead.thread || !['ready', 'busy'].includes(lead.state)) throw Error(lead.detail)
         status.textContent = '正在派工…'
         await guard(api.dispatchTask(id, text, lead.thread))
+        draft.text = ''
+        draft.task = undefined
+        draft.key = undefined
         if (!signal.aborted) go('#/tasks/' + id + '/chat')
       } catch (err) {
         if (signal.aborted) return
-        status.textContent = String(err)
         if (id) {
-          note.disabled = false
-          note.readOnly = true
-          status.append(h('a', { href: '#/tasks/' + id }, '打开任务 #' + id + ' 核对派工'))
-        } else controls.forEach(control => { control.disabled = false })
+          draft.pending = false
+          syncDraft()
+        }
+        controls.forEach(control => { control.disabled = false })
+        send.disabled = !!id
+        status.prepend(String(err))
+      } finally {
+        draft.pending = false
+        if (signal.aborted) window.dispatchEvent(new Event('launchsettled'))
       }
     }
+    window.addEventListener('launchsettled', syncDraft, { signal })
   }
   void load()
   return root

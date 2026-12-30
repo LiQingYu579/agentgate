@@ -18,7 +18,7 @@ const STATUS_TEXT: Record<Status, string> = {
   error: '连接失败',
 }
 
-function copyInBrowser(text: string): boolean {
+export function copyInBrowser(text: string): boolean {
   let copied = false
   const onCopy = (event: ClipboardEvent) => {
     if (!event.clipboardData) return

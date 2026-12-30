@@ -1,5 +1,7 @@
 import { api, ApiError, type ChatPage, type ChatMessage } from './api'
 import { h, mount } from './dom'
+import { copyInBrowser } from './terminal'
+import { Copy, createElement } from 'lucide'
 
 type Guard = <T>(request: Promise<T>) => Promise<T>
 type State = {
@@ -75,8 +77,28 @@ export function mergeChat(old: ChatPage | undefined, page: ChatPage): ChatPage {
 }
 
 function bubble(m: ChatMessage) {
+  const parts: (string | HTMLElement)[] = []
+  let start = 0
+  const fences = /^```([^\r\n`]*)\r?\n([\s\S]*?)^```[ \t]*\r?$/gm
+  for (const match of m.text.matchAll(fences)) {
+    const code = match[2]
+    const feedback = h('small', { role: 'status' })
+    const copy = h('button', { title: '复制代码', 'aria-label': '复制代码' }, createElement(Copy, { width: '15', height: '15' }))
+    copy.onclick = async () => {
+      try {
+        await navigator.clipboard.writeText(code)
+        feedback.textContent = '已复制'
+      } catch {
+        feedback.textContent = copyInBrowser(code) ? '已复制' : '请手动选择代码复制'
+      }
+    }
+    parts.push(m.text.slice(start, match.index), h('section', { class: 'code-sample' },
+      h('header', {}, match[1].trim(), feedback, copy), h('pre', {}, h('code', {}, code))))
+    start = match.index! + match[0].length
+  }
+  parts.push(m.text.slice(start))
   return h('article', { class: 'chat-message ' + m.role },
-    h('strong', {}, m.role === 'user' ? '你' : '主做 Codex'), h('div', {}, m.text))
+    h('strong', {}, m.role === 'user' ? '你' : '主做 Codex'), h('div', {}, ...parts))
 }
 
 export function chatView(id: number, guard: Guard) {
