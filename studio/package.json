@@ -3,6 +3,7 @@
   "private": true,
   "type": "module",
   "scripts": {
+    "mobile": "tsc --noEmit && vite build mobile --outDir ../mobile-dist --emptyOutDir",
     "build": "tsc --noEmit && vite build"
   },
   "dependencies": {
