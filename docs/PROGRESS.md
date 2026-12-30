@@ -1,6 +1,14 @@
 # PROGRESS(活文档)
 
-最后更新:2026-12-29
+最后更新:2026-12-30
+
+## Windows 对话预览
+
+在仓库根目录运行 `npm --prefix studio ci`、`npm --prefix studio run mobile`，确认 PATH 中的 codex 支持 app-server，然后运行 `go run ./cmd/bridge -lan 本机局域网IPv4`。省略 -lan 时只在本机提供对话。电脑打开 http://127.0.0.1:41818 ，点击配对手机。同一局域网的手机扫码连接 HTTPS 41809，首次核对弹窗里的 SHA-256 临时证书指纹。证书有效期 24 小时，重启重新生成。二维码一次有效，两分钟过期，手机授权持续八小时或直到撤销、重新配对、关闭标签页或重启服务。
+
+手机可以访问当前 Windows 用户 .codex 和 .codex-cursor-official 下列出的对话。发送使用只读沙箱，会写入原对话历史。仅续接上一轮完成的对话，避免两端同时发言。尚未连接 Cursor 原生 Agent、正在运行的桌面任务和 .42 中转。
+
+已验证两来源列表、独立测试会话的上下文续接、375px 浏览器配对、重复扫码和撤销后的拒绝访问。Go 常规测试、vet、Web 类型检查和 mobile 构建通过。Windows 缺少 C 编译器，竞态检测及真机扫码待验。
 
 ## Studio Mobile 独立预览
 

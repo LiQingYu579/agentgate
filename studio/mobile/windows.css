@@ -1,0 +1,158 @@
+.win {
+  display: flex;
+  flex-direction: column;
+  height: 100dvh;
+  max-width: 780px;
+  background: var(--card);
+  margin: auto;
+  padding: env(safe-area-inset-top) 16px max(10px, env(safe-area-inset-bottom));
+  gap: 10px;
+}
+.win header,
+.win button,
+.win label,
+.win form,
+.win .sources {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+}
+.win header {
+  min-height: 58px;
+  border-bottom: 1px solid var(--line);
+}
+.win strong,
+.win section span {
+  flex: 1;
+  min-width: 0;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  overflow: hidden;
+}
+.win button {
+  background: none;
+  min-height: 44px;
+  min-width: 44px;
+  justify-content: center;
+  color: var(--text);
+  border: none;
+  padding: 6px;
+  font-size: 14px;
+}
+.win button:hover,
+.win label,
+.win .sources,
+.win form,
+.win pre {
+  background: var(--bg);
+  border-radius: 8px;
+}
+.win .sources {
+  padding: 3px;
+}
+.win .sources button {
+  flex: 1;
+}
+.win .sources button[aria-pressed="true"] {
+  background: var(--card);
+  box-shadow: 0 1px 4px #0001;
+  font-weight: 600;
+  color: var(--ok);
+}
+.win label,
+.win form {
+  padding: 5px 12px;
+}
+.win input,
+.win textarea {
+  min-width: 0;
+  width: 100%;
+  font: inherit;
+  font-size: 16px;
+  background: none;
+  color: inherit;
+  border: none;
+  padding: 6px;
+  resize: none;
+}
+.win section {
+  flex: 1;
+  overflow: auto;
+  overflow-wrap: anywhere;
+  overscroll-behavior: contain;
+}
+.win section button {
+  width: 100%;
+  text-align: left;
+  padding: 14px 6px;
+  border-bottom: 1px solid var(--line);
+  border-radius: 0;
+}
+.win b,
+.win small {
+  display: block;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.win b {
+  font-weight: 550;
+  font-size: 15px;
+}
+.win small,
+.win aside,
+.win section button svg {
+  color: var(--muted);
+  font-size: 13px;
+  margin-top: 5px;
+}
+.win aside {
+  text-align: center;
+  padding: 10px;
+}
+.win form button {
+  background: #14764a;
+  color: white;
+  border-radius: 50%;
+}
+.win button:disabled {
+  opacity: 0.55;
+}
+.win article {
+  line-height: 1.7;
+  font-size: 15px;
+}
+.win pre,
+.win table {
+  display: block;
+  overflow: auto;
+  padding: 10px;
+}
+.win .question {
+  background: var(--bg);
+  width: fit-content;
+  max-width: 90%;
+  margin: 18px 0 18px auto;
+  padding: 10px 14px;
+  border-radius: 8px;
+  white-space: pre-wrap;
+}
+.win dialog {
+  max-width: min(360px, 92vw);
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: var(--card);
+  color: inherit;
+  text-align: center;
+}
+.win dialog::backdrop {
+  background: #13181466;
+}
+.win dialog code {
+  display: block;
+  word-break: break-all;
+  margin: 8px;
+}
+.win dialog > button {
+  margin: auto;
+  color: var(--danger);
+}

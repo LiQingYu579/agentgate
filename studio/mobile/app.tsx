@@ -416,4 +416,9 @@ function App() {
     </main>
   );
 }
-createRoot(document.getElementById("root")!).render(<App />);
+const root = createRoot(document.getElementById("root")!);
+if (document.body.dataset.bridge === "windows") {
+  import("./windows").then(({ Windows }) => root.render(<Windows />));
+} else {
+  root.render(<App />);
+}
