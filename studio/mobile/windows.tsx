@@ -1,3 +1,4 @@
+import { SquarePen, Square, ImagePlus } from "lucide-react";
 import { Folder, Layers, MessagesSquare, Bot } from "lucide-react";
 import { useEffect, useState, useRef } from "react";
 import {
@@ -91,6 +92,145 @@ export function Windows() {
   const [project, filter] = useState("");
   const log = useRef<HTMLElement>(null);
   const drafts = useRef(new Map<string, string>());
+  const [engine, setEngine] = useState("");
+  const [model, setModel] = useState("");
+  const [models, setModels] = useState<string[]>([]);
+  const [image, setImage] = useState("");
+  const [answer, setAnswer] = useState("");
+  const controller = useRef<AbortController | null>(null);
+  const picker = useRef<HTMLInputElement>(null);
+  const available = ["desktop", "cursor", "claude"];
+  const directories = [
+    ...new Map(
+      threads
+        .filter((t) => available.includes(t.source))
+        .map((t) => [t.project, t]),
+    ).values(),
+  ];
+  const [directory, setDirectory] = useState("");
+  const target = directories.find((t) => t.id === directory) || directories[0];
+  useEffect(() => {
+    setModels([]);
+    setModel("");
+    if (!engine) return;
+    let current = true;
+    request("models", { source: engine })
+      .then((list) => {
+        if (current) setModels(list);
+      })
+      .catch(() => {
+        if (current) fail("模型列表加载失败，可使用默认模型");
+      });
+    return () => {
+      current = false;
+    };
+  }, [engine]);
+  function create() {
+    if (chat) drafts.current.set(chat.id, draft);
+    const initial =
+      directories.find((t) => t.project === (project || chat?.project)) ||
+      directories[0];
+    if (!initial) return;
+    setDirectory(initial.id);
+    const agent = available.includes(source) ? source : "desktop";
+    setEngine(agent);
+    setModel("");
+    setImage("");
+    fail("");
+    write(drafts.current.get("") || "");
+    open({
+      id: "",
+      project: initial.project,
+      source: agent,
+      updated: 0,
+      title: "新建对话",
+      revision: "new",
+      messages: [],
+      before: 0,
+    });
+  }
+  function attach(file?: File) {
+    if (!file) return;
+    if (
+      !["image/jpeg", "image/png"].includes(file.type) ||
+      file.size > 4 * 1024 * 1024
+    ) {
+      fail("请选择 4 MB 以内的 PNG 或 JPEG 图片");
+      return;
+    }
+    const reader = new FileReader();
+    reader.onload = () => {
+      setImage(String(reader.result));
+      fail("");
+    };
+    reader.readAsDataURL(file);
+  }
+  async function send() {
+    if (!chat || (!draft.trim() && !image) || busy) return;
+    const abort = new AbortController();
+    controller.current = abort;
+    setAnswer("");
+    await run("正在回复", async () => {
+      try {
+        const source = chat.source;
+        const response = await fetch("/bridge/stream", {
+          method: "POST",
+          headers: {
+            "X-Agentgate": "1",
+            Authorization: "Bearer " + (sessionStorage.getItem("bridge") || ""),
+          },
+          signal: abort.signal,
+          body: JSON.stringify({
+            source,
+            model,
+            image,
+            text: draft,
+            id: chat.id || target.id,
+            projectSource: chat.id ? "" : target.source,
+            revision: chat.revision,
+          }),
+        });
+        if (!response.ok || !response.body) throw Error(await response.text());
+        const reader = response.body
+          .pipeThrough(new TextDecoderStream())
+          .getReader();
+        let buffer = "";
+        while (true) {
+          const { value, done } = await reader.read();
+          if (done) throw Error("连接中断，请刷新查看记录");
+          buffer += value;
+          const lines = buffer.split("\n");
+          buffer = lines.pop()!;
+          for (const line of lines) {
+            const event = JSON.parse(line);
+            if (event.error) throw Error(event.error);
+            if (event.delta) {
+              setAnswer((old) => old + event.delta);
+              requestAnimationFrame(() => end.current?.scrollIntoView());
+            }
+            if (event.conversation) {
+              const result = { ...event.conversation, source };
+              open(result);
+              write("");
+              setImage("");
+              drafts.current.delete(chat.id);
+              setThreads((prev) => [
+                result,
+                ...prev.filter((t) => t.id !== result.id),
+              ]);
+              requestAnimationFrame(() => end.current?.scrollIntoView());
+              return;
+            }
+          }
+        }
+      } catch (err) {
+        if (abort.signal.aborted) fail("已停止，请刷新查看已保存的消息");
+        else throw err;
+      } finally {
+        controller.current = null;
+      }
+    });
+  }
   async function load() {
     const names: Record<string, string> = await request("sources");
     setAgents(names);
@@ -109,8 +249,9 @@ export function Windows() {
     );
     const all: Thread[] = lists.flat().sort((a, b) => b.updated - a.updated);
     setThreads(all);
-    if (chat) await read(chat);
-    else if (all.length && matchMedia("(min-width:720px)").matches)
+    if (chat) {
+      if (chat.id) await read(chat);
+    } else if (all.length && matchMedia("(min-width:720px)").matches)
       await read(all[0]);
   }
   useEffect(() => {
@@ -127,6 +268,9 @@ export function Windows() {
     const result = await request("read", { id: t.id, source: t.source });
     if (chat) drafts.current.set(chat.id, draft);
     write(drafts.current.get(t.id) || "");
+    setImage("");
+    setModel("");
+    setEngine("");
     open({ ...result, source: t.source });
     requestAnimationFrame(() => end.current?.scrollIntoView());
   }
@@ -199,6 +343,13 @@ export function Windows() {
         <header>
           <Layers className="compact-brand" size={19} color="#138568" />
           <strong>{project || agents[source] || "最近对话"}</strong>
+          <button
+            title="新建对话"
+            disabled={!!busy || !target}
+            onClick={create}
+          >
+            <SquarePen size={19} />
+          </button>
           {local && (
             <button
               title="配对手机"
@@ -322,12 +473,54 @@ export function Windows() {
               <button
                 title="刷新对话"
                 disabled={!!busy}
-                onClick={() => run("刷新中", () => read(chat))}
+                onClick={() =>
+                  chat.id ? run("刷新中", () => read(chat)) : create()
+                }
               >
                 <RefreshCw size={17} />
               </button>
             </header>
             <section ref={log}>
+              {!chat.id && (
+                <div className="setup">
+                  <h3>选择项目</h3>
+                  <select
+                    aria-label="工作目录"
+                    value={target?.id}
+                    disabled={!!busy}
+                    onChange={(e) => {
+                      setDirectory(e.target.value);
+                      open({
+                        ...chat,
+                        project: directories.find(
+                          (t) => t.id === e.target.value,
+                        )!.project,
+                      });
+                    }}
+                  >
+                    {directories.map((t) => (
+                      <option key={t.id} value={t.id}>
+                        {t.project}
+                      </option>
+                    ))}
+                  </select>
+                  <h3>选择 Agent</h3>
+                  {available.map((k) => (
+                    <button
+                      disabled={!!busy}
+                      key={k}
+                      aria-pressed={chat.source === k}
+                      onClick={() => {
+                        setEngine(k);
+                        open({ ...chat, source: k });
+                      }}
+                    >
+                      <Bot size={17} className={k} />
+                      {agents[k]}
+                    </button>
+                  ))}
+                </div>
+              )}
               {!!chat.before && (
                 <button
                   disabled={!!busy}
@@ -374,6 +567,9 @@ export function Windows() {
                 ),
               )}
               {busy === "正在回复" && <div className="question">{draft}</div>}
+              {busy === "正在回复" && (
+                <article className="live">{answer}</article>
+              )}
               <div ref={end} />
             </section>
           </>
@@ -385,45 +581,93 @@ export function Windows() {
         )}
         {chat?.revision && (
           <form
+            className="composer"
             onSubmit={(e) => {
               e.preventDefault();
-              if (!draft.trim() || busy || !chat.revision) return;
-              run("正在回复", async () => {
-                const result = await request("ask", {
-                  source: chat.source,
-                  id: chat.id,
-                  text: draft,
-                  revision: chat.revision,
-                });
-                result.source = chat.source;
-                open(result);
-                requestAnimationFrame(() => end.current?.scrollIntoView());
-                write("");
-                setThreads((prev) => [
-                  result,
-                  ...prev.filter((t) => t.id !== result.id),
-                ]);
-              });
+              send();
             }}
           >
+            {image && (
+              <div className="attachment">
+                <img src={image} alt="待发送图片" />
+                <button
+                  type="button"
+                  title="移除图片"
+                  disabled={!!busy}
+                  onClick={() => setImage("")}
+                >
+                  <X size={16} />
+                </button>
+              </div>
+            )}
             <textarea
               rows={2}
               maxLength={12000}
-              disabled={!!busy || !chat.revision}
+              disabled={!!busy}
               value={draft}
               onChange={(e) => write(e.target.value)}
-              placeholder={
-                chat.revision
-                  ? "继续对话 · 只读模式"
-                  : "上一轮未正常结束，请在电脑上检查"
-              }
+              placeholder={chat.id ? "继续对话 · 只读模式" : "输入消息…"}
+              onPaste={(e) => {
+                const f = e.clipboardData.files[0];
+                if (f) {
+                  e.preventDefault();
+                  attach(f);
+                }
+              }}
             />
-            <button
-              disabled={!!busy || !draft.trim() || !chat.revision}
-              title="发送"
-            >
-              <ArrowUp />
-            </button>
+            <div className="tools">
+              <input
+                hidden
+                ref={picker}
+                type="file"
+                accept="image/jpeg,image/png"
+                onChange={(e) => {
+                  attach(e.target.files?.[0]);
+                  e.target.value = "";
+                }}
+              />
+              <button
+                title="添加图片"
+                type="button"
+                disabled={!!busy}
+                onClick={() => picker.current?.click()}
+              >
+                <ImagePlus size={19} />
+              </button>
+              <select
+                aria-label="模型"
+                value={model}
+                disabled={!!busy}
+                onFocus={() => setEngine(chat.source)}
+                onChange={(e) => setModel(e.target.value)}
+              >
+                <option value="">默认模型</option>
+                {models.map((m) => (
+                  <option key={m}>{m}</option>
+                ))}
+              </select>
+              {busy === "正在回复" ? (
+                <button
+                  type="button"
+                  title="停止生成"
+                  key="stop"
+                  onClick={(event) => {
+                    event.preventDefault();
+                    controller.current?.abort();
+                  }}
+                >
+                  <Square size={16} fill="currentColor" />
+                </button>
+              ) : (
+                <button
+                  key="send"
+                  title="发送"
+                  disabled={!!busy || (!draft.trim() && !image)}
+                >
+                  <ArrowUp />
+                </button>
+              )}
+            </div>
           </form>
         )}
       </div>

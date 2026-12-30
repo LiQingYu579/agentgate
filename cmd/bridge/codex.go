@@ -25,7 +25,10 @@ type packet struct {
 	Error  json.RawMessage
 	Result json.RawMessage
 	Method string
-	Params struct{ Turn turn }
+	Params struct {
+		Turn  turn
+		Delta string
+	}
 }
 
 func (c *rpc) close() {
@@ -97,23 +100,52 @@ func (t thread) summary() params {
 	}
 	return params{"id": t.ID, "title": name, "project": filepath.Base(t.Cwd), "updated": t.UpdatedAt}
 }
-func (c *rpc) ask(t thread, revision, text string) error {
+func (c *rpc) models() ([]string, error) {
+	var list struct{ Data []struct{ Model string } }
+	if err := c.call("model/list", params{}, &list); err != nil {
+		return nil, err
+	}
+	names := []string{}
+	for _, m := range list.Data {
+		names = append(names, m.Model)
+	}
+	return names, nil
+}
+func (c *rpc) ask(t *entry, q prompt, emit func(string)) error {
 	var resumed struct{ Thread thread }
-	if err := c.call("thread/resume", params{"threadId": t.ID, "cwd": t.Cwd, "sandbox": "read-only", "approvalPolicy": "never"}, &resumed); err != nil {
+	settings := params{"cwd": t.Cwd, "sandbox": "read-only", "approvalPolicy": "never"}
+	method := "thread/start"
+	if t.ID != "" {
+		method = "thread/resume"
+		settings["threadId"] = t.ID
+	}
+	if err := c.call(method, settings, &resumed); err != nil {
 		return err
 	}
 	turns := resumed.Thread.Turns
-	if len(turns) == 0 || turns[len(turns)-1].ID != revision || turns[len(turns)-1].Status != "completed" {
+	if t.ID != "" && (len(turns) == 0 || turns[len(turns)-1].ID != q.Revision || turns[len(turns)-1].Status != "completed") {
 		return errors.New("changed")
 	}
+	t.ID = resumed.Thread.ID
+	input := []params{{"type": "text", "text": q.Text}}
+	if q.Image != "" {
+		input = append(input, params{"type": "image", "url": q.Image})
+	}
+	args := params{"threadId": t.ID, "input": input, "sandboxPolicy": params{"type": "readOnly", "networkAccess": false}, "approvalPolicy": "never"}
+	if q.Model != "" {
+		args["model"] = q.Model
+	}
 	var started struct{ Turn turn }
-	if err := c.call("turn/start", params{"threadId": t.ID, "input": []params{{"type": "text", "text": text}}, "sandboxPolicy": params{"type": "readOnly", "networkAccess": false}, "approvalPolicy": "never"}, &started); err != nil {
+	if err := c.call("turn/start", args, &started); err != nil {
 		return err
 	}
 	for {
 		var msg packet
 		if err := c.out.Decode(&msg); err != nil {
 			return err
+		}
+		if msg.Method == "item/agentMessage/delta" {
+			emit(msg.Params.Delta)
 		}
 		if msg.Method == "turn/completed" && msg.Params.Turn.ID == started.Turn.ID {
 			if msg.Params.Turn.Status != "completed" {

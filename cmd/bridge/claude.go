@@ -2,7 +2,9 @@ package main
 
 import (
 	"bufio"
+	"bytes"
 	"context"
+	"crypto/rand"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -34,8 +36,8 @@ func (e *entry) claudeMetadata(root string) {
 		return
 	}
 	defer f.Close()
-	scan := bufio.NewScanner(io.LimitReader(f, 256<<10))
-	scan.Buffer(nil, 256<<10)
+	scan := bufio.NewScanner(io.LimitReader(f, 6<<20))
+	scan.Buffer(nil, 6<<20)
 	for scan.Scan() {
 		var r struct {
 			Cwd, SessionID, Type string
@@ -56,9 +58,65 @@ func (e *entry) claudeMetadata(root string) {
 func (e entry) revision(st os.FileInfo) string {
 	return fmt.Sprintf("%d:%d", st.Size(), st.ModTime().UnixNano())
 }
-func (e entry) askClaude(ctx context.Context, text string) error {
-	cmd := exec.CommandContext(ctx, claudeBinary(), "-p", "--bare", "--tools", "", "--strict-mcp-config", "--permission-mode", "dontAsk", "--resume", e.session)
-	cmd.Dir = e.Cwd
-	cmd.Stdin = strings.NewReader(text)
-	return cmd.Run()
+func (e *entry) askClaude(ctx context.Context, q prompt, emit func(string)) error {
+	args := []string{"-p", "--bare", "--tools", "", "--strict-mcp-config", "--permission-mode", "dontAsk", "--verbose", "--input-format", "stream-json", "--output-format", "stream-json", "--include-partial-messages"}
+	if e.session == "" {
+		b := make([]byte, 16)
+		if _, err := rand.Read(b); err != nil {
+			return err
+		}
+		b[6] = b[6]&15 | 64
+		b[8] = b[8]&63 | 128
+		e.session = fmt.Sprintf("%x-%x-%x-%x-%x", b[:4], b[4:6], b[6:8], b[8:10], b[10:])
+		args = append(args, "--session-id", e.session)
+	} else {
+		args = append(args, "--resume", e.session)
+	}
+	if q.Model != "" {
+		args = append(args, "--model", q.Model)
+	}
+	content := []params{{"type": "text", "text": q.Text}}
+	if q.Image != "" {
+		header, data, _ := strings.Cut(q.Image, ",")
+		content = append(content, params{"type": "image", "source": params{"type": "base64", "media_type": strings.TrimSuffix(strings.TrimPrefix(header, "data:"), ";base64"), "data": data}})
+	}
+	var buf bytes.Buffer
+	json.NewEncoder(&buf).Encode(params{"type": "user", "message": params{"role": "user", "content": content}})
+	cmd := exec.CommandContext(ctx, claudeBinary(), args...)
+	cmd.Dir = strings.TrimPrefix(e.Cwd, `\\?\`)
+	cmd.Stdin = &buf
+	out, err := cmd.StdoutPipe()
+	if err != nil {
+		return err
+	}
+	if err = cmd.Start(); err != nil {
+		return err
+	}
+	if err = decodeClaude(out, emit); err != nil {
+		cmd.Process.Kill()
+		cmd.Wait()
+		return err
+	}
+	return cmd.Wait()
+}
+func decodeClaude(out io.Reader, emit func(string)) error {
+	var err error
+	decoder := json.NewDecoder(out)
+	for {
+		var msg struct {
+			Type  string
+			Event json.RawMessage
+		}
+		if err = decoder.Decode(&msg); err != nil {
+			break
+		}
+		var event struct{ Delta struct{ Text string } }
+		if msg.Type == "stream_event" && json.Unmarshal(msg.Event, &event) == nil && event.Delta.Text != "" {
+			emit(event.Delta.Text)
+		}
+	}
+	if err == io.EOF {
+		return nil
+	}
+	return err
 }

@@ -1,7 +1,6 @@
 package main
 
 import (
-	"context"
 	"crypto/ecdsa"
 	"crypto/elliptic"
 	"crypto/rand"
@@ -85,16 +84,25 @@ func (b *bridge) api(w http.ResponseWriter, r *http.Request) {
 		json.NewEncoder(w).Encode(labels)
 		return
 	}
-	var q struct {
-		Source, ID, Revision, Text string
-		Before                     int64
-	}
-	if json.NewDecoder(http.MaxBytesReader(w, r.Body, 65536)).Decode(&q) != nil || b.sources[q.Source].Root == "" {
+	var q prompt
+	if json.NewDecoder(http.MaxBytesReader(w, r.Body, 6<<20)).Decode(&q) != nil || b.sources[q.Source].Root == "" {
 		http.Error(w, "来源不可用", 400)
 		return
 	}
 	s := b.sources[q.Source]
-	entries, err := s.list(r.Context())
+	if r.URL.Path == "/bridge/models" {
+		s.models(w, r)
+		return
+	}
+	origin := s
+	if q.ProjectSource != "" && r.URL.Path == "/bridge/stream" {
+		origin = b.sources[q.ProjectSource]
+		if origin.Root == "" || origin.Pattern != "" && q.ProjectSource != "claude" {
+			http.Error(w, "项目来源无效", 400)
+			return
+		}
+	}
+	entries, err := origin.list(r.Context())
 	if err != nil {
 		http.Error(w, "无法读取本地索引", 503)
 		return
@@ -127,8 +135,8 @@ func (b *bridge) api(w http.ResponseWriter, r *http.Request) {
 		json.NewEncoder(w).Encode(v)
 		return
 	}
-	if r.URL.Path != "/bridge/ask" || (s.Pattern != "" && selected.session == "") {
-		http.Error(w, "仅支持浏览历史", 403)
+	if r.URL.Path != "/bridge/ask" && r.URL.Path != "/bridge/stream" || s.Pattern != "" && q.Source != "claude" {
+		http.Error(w, "仅浏览", 403)
 		return
 	}
 	if _, busy := b.active.LoadOrStore(q.ID, true); busy {
@@ -136,33 +144,7 @@ func (b *bridge) api(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	defer b.active.Delete(q.ID)
-	ctx, cancel := context.WithTimeout(r.Context(), 3*time.Minute)
-	defer cancel()
-	current, err := selected.page(s, 0)
-	if err != nil || q.Revision == "" || strings.TrimSpace(q.Text) == "" || current["revision"] != q.Revision {
-		http.Error(w, "对话已更新或未结束，请刷新后查看", 409)
-		return
-	}
-	if selected.session != "" {
-		err = selected.askClaude(ctx, q.Text)
-	} else {
-		var c *rpc
-		c, err = connect(ctx, s.Root)
-		if err == nil {
-			defer c.close()
-			err = c.ask(selected.thread, q.Revision, q.Text)
-		}
-	}
-	if err != nil {
-		http.Error(w, "未确认回复，请先刷新对话", 502)
-		return
-	}
-	v, err := selected.page(s, 0)
-	if err != nil {
-		http.Error(w, "请刷新查看最新消息", 502)
-		return
-	}
-	json.NewEncoder(w).Encode(v)
+	s.send(w, r, selected, q)
 }
 
 func (b *bridge) serve(addr string, config *tls.Config) error {
@@ -189,7 +171,7 @@ func (b *bridge) serve(addr string, config *tls.Config) error {
 		}
 		w.Header().Set("Cache-Control", "no-store")
 		w.Header().Set("Referrer-Policy", "no-referrer")
-		w.Header().Set("Content-Security-Policy", "default-src 'self'; style-src 'self' 'unsafe-inline'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'")
+		w.Header().Set("Content-Security-Policy", "default-src 'self'; img-src 'self' data:; style-src 'self' 'unsafe-inline'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'")
 		mux.ServeHTTP(w, r)
 	})
 	server := http.Server{Addr: addr, Handler: handler, ReadHeaderTimeout: 5 * time.Second, TLSConfig: config}

@@ -290,3 +290,68 @@
   margin: auto;
   color: var(--danger);
 }
+.win .reader .composer {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  align-items: stretch;
+}
+.win .tools,
+.win .attachment {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+}
+.win .attachment img {
+  width: 64px;
+  height: 64px;
+  object-fit: contain;
+}
+.win .composer button:first-child,
+.win .attachment button {
+  background: none;
+  color: var(--text);
+}
+.win .composer .tools button:last-child {
+  margin-left: auto;
+}
+.win .composer input[hidden] {
+  display: none;
+}
+.win .composer select,
+.win .setup select {
+  background: var(--bg);
+  color: inherit;
+  min-height: 40px;
+  max-width: 100%;
+  min-width: 0;
+  border: 0;
+  padding: 0 9px;
+  border-radius: 6px;
+}
+.win .setup {
+  margin: 24px auto;
+  max-width: 480px;
+}
+.win .setup h3 {
+  font-size: 14px;
+  color: var(--muted);
+}
+.win .setup select {
+  width: 100%;
+}
+.win .setup button {
+  justify-content: flex-start;
+  gap: 12px;
+  padding: 12px;
+}
+.win .setup button[aria-pressed="true"] {
+  background: color-mix(in srgb, #159470 12%, var(--card));
+  color: var(--ok);
+}
+.win .live {
+  white-space: pre-wrap;
+}
+.win .inbox header {
+  gap: 3px;
+}
