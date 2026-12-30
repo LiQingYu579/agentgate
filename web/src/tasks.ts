@@ -176,7 +176,7 @@ export function tasksView(guard: Guard, go: (hash: string) => void, signal?: Abo
   let update = () => {}
   list.addEventListener('chatreadchange', () => update())
   for (const { id, title } of [{ id: 'all', title: '全部' }, { id: 'unread', title: '未读' }, ...workbenchGroups]) {
-    const button = h('button', { type: 'button', 'data-filter': id, 'aria-pressed': String(id === 'all') }, title, h('span'))
+    const button = h('button', { type: 'button', 'data-filter': id, 'aria-pressed': String(id === 'all') }, h('b', {}, title), h('span'))
     button.onclick = () => {
       for (const item of filters.children) item.setAttribute('aria-pressed', String(item === button))
       update()

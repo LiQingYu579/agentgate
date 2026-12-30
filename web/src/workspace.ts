@@ -1,12 +1,66 @@
 import { api } from './api'
 import { h, mount } from './dom'
 import { submissionDiffView } from './task-diff'
+import { createElement, ArrowUp, PanelLeft, PanelRight, Search, Layers, SquareTerminal, RefreshCw,
+  MessageSquare, Files, Server, GitPullRequest, Inbox, Clock, Archive, CheckCircle, Plus, ListChecks } from 'lucide'
+
+function icon(shape: typeof Search) {
+  return createElement(shape, { width: '16', height: '16', 'stroke-width': '1.7', 'aria-hidden': 'true' })
+}
+
+function brand() {
+  return h('strong', { class: 'brand' }, icon(Layers), 'AgentGate')
+}
+
+export function decorateBoard(root: HTMLElement) {
+  const header = root.querySelector('header')!
+  const hosts = header.querySelector('a')!
+  hosts.replaceChildren(icon(Server), '主机')
+  header.prepend(brand())
+  const filters = root.querySelectorAll('.task-filters button')
+  const shapes = [ListChecks, Inbox, GitPullRequest, Clock, CheckCircle, Archive]
+  filters.forEach((item, i) => item.prepend(icon(shapes[i])))
+  const search = root.querySelector('input[type=search]')!
+  const field = h('label', { class: 'find-field' }, icon(Search))
+  search.replaceWith(field)
+  field.append(search)
+  root.querySelector('summary')!.prepend(icon(Plus))
+}
 
 export function attachWorkspace(root: HTMLElement, id: number, guard: <T>(p: Promise<T>) => Promise<T>) {
   const controller = new AbortController()
   const signal = controller.signal
+  const head = root.querySelector('.chat-head')!
+  const strip = root.querySelector('.chat-strip')!
+  const back = head.querySelector('a')!
+  back.replaceChildren(icon(ListChecks), '任务')
+  head.querySelector('a:last-child')!.prepend(icon(SquareTerminal))
+  const input = h('input', { type: 'search', placeholder: '搜索项目或会话', 'aria-label': '搜索项目或会话' })
+  const sessions = h('aside', { class: 'sessions' }, brand(), h('label', { class: 'find-field' }, icon(Search), input))
+  strip.replaceWith(sessions)
+  sessions.append(strip)
+  input.oninput = () => {
+    for (const link of strip.querySelectorAll('a')) {
+      link.hidden = !link.textContent?.toLowerCase().includes(input.value.trim().toLowerCase())
+    }
+  }
+  function toggle(side: string, label: string, shape: typeof Search) {
+    const button = h('button', { class: 'panel-toggle', title: label, 'aria-label': label, 'aria-expanded': 'true' }, icon(shape))
+    button.onclick = () => {
+      const closed = root.classList.toggle('hide-' + side)
+      button.setAttribute('aria-expanded', String(!closed))
+      if (!closed && side === 'changes') void refresh()
+    }
+    return button
+  }
+  head.prepend(toggle('sessions', '切换会话栏', PanelLeft))
+  head.append(toggle('changes', '切换变更栏', PanelRight))
+  const send = root.querySelector<HTMLButtonElement>('button[type=submit]')!
+  send.setAttribute('aria-label', '发送')
+  send.title = '发送'
+  send.after(icon(ArrowUp))
   const body = h('div', {}, '加载中…')
-  const reload = h('button', { class: 'secondary', onclick: refresh }, '刷新')
+  const reload = h('button', { class: 'secondary', onclick: refresh, title: '刷新变更', 'aria-label': '刷新变更' }, icon(RefreshCw))
   const pane = h('aside', { class: 'changes' },
     h('header', {}, h('h2', {}, '交付变更'), reload), body,
     h('a', { href: '#/tasks/' + id }, '进入任务详情与评审 →'))
@@ -14,6 +68,7 @@ export function attachWorkspace(root: HTMLElement, id: number, guard: <T>(p: Pro
   root.dataset.pane = 'chat'
   for (const [key, text] of [['sessions', '会话'], ['chat', '聊天'], ['changes', '变更']]) {
     const tab = h('button', { 'aria-pressed': String(key === 'chat') }, text)
+    tab.prepend(icon(key === 'sessions' ? Layers : key === 'chat' ? MessageSquare : Files))
     tab.onclick = () => {
       root.dataset.pane = key
       for (const item of nav.children) item.setAttribute('aria-pressed', String(item === tab))

@@ -4,7 +4,7 @@
 
 import './style.css'
 import './workspace.css'
-import { attachWorkspace } from './workspace'
+import { attachWorkspace, decorateBoard } from './workspace'
 import { api, ApiError, type Host, type User } from './api'
 import { h, mount, timeAgo } from './dom'
 import { terminalView } from './terminal'
@@ -459,8 +459,10 @@ async function route() {
   if (path === '/tasks' || detail) {
     const controller = new AbortController()
     cleanup = () => controller.abort()
-    return mount(app, detail ? taskDetailView(Number(detail[1]), guarded, controller.signal)
-      : tasksView(guarded, go, controller.signal))
+    if (detail) return mount(app, taskDetailView(Number(detail[1]), guarded, controller.signal))
+    const board = tasksView(guarded, go, controller.signal)
+    decorateBoard(board)
+    return mount(app, board)
   }
   if ((m = path.match(/^\/tasks\/(\d+)\/chat$/))) {
     const view = chatView(Number(m[1]), guarded)
