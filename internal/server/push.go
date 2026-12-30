@@ -89,6 +89,8 @@ func recognizedPushEndpoint(endpoint string) bool {
 	return strings.HasSuffix(name, ".push.apple.com") || name == "fcm.googleapis.com" || name == "updates.push.services.mozilla.com"
 }
 
+// ValidPushSubscription validates the endpoint and browser-provided keys.
+func ValidPushSubscription(sub webpush.Subscription) bool { return validPushSubscription(sub) }
 func validPushSubscription(sub webpush.Subscription) bool {
 	if !recognizedPushEndpoint(sub.Endpoint) || len(sub.Keys.Auth) > 32 || len(sub.Keys.P256dh) > 100 {
 		return false

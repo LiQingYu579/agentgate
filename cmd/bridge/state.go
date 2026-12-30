@@ -20,10 +20,12 @@ type preference struct {
 	Archived bool   `json:"archived"`
 }
 type settings struct {
-	Prefs            map[string]preference
-	Device           string
-	Expires          time.Time
-	Certificate, Key []byte
+	VAPIDPublic, VAPIDPrivate string
+	Subscription              json.RawMessage
+	Prefs                     map[string]preference
+	Device                    string
+	Expires                   time.Time
+	Certificate, Key          []byte
 }
 
 func deviceHash(token string) string { return fmt.Sprintf("%x", sha256.Sum256([]byte(token))) }

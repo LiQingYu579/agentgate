@@ -447,3 +447,25 @@
   top: 0;
   background: var(--card);
 }
+.win .approval {
+  background: var(--bg);
+  padding: 10px;
+  border-radius: 8px;
+  overflow-wrap: anywhere;
+}
+.win .approval code {
+  display: block;
+  padding: 8px 0;
+}
+.win .approval button {
+  display: inline-flex;
+  margin-right: 10px;
+}
+.win .approval button:last-child {
+  background: var(--green);
+  color: white;
+}
+.win .tools .permission {
+  white-space: nowrap;
+  flex-shrink: 0;
+}

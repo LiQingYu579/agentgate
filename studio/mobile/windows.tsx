@@ -1,3 +1,4 @@
+import { Bell, BellRing } from "lucide-react";
 import {
   Pin,
   Archive,
@@ -32,6 +33,7 @@ import { ArrowDown } from "lucide-react";
 import "./windows.css";
 
 type Job = {
+  approval?: string;
   chat: Conversation;
   job: string;
   answer: string;
@@ -295,6 +297,7 @@ export function Windows() {
       await request("start", {
         source,
         job,
+        write: !!canEdit && editOnce,
         model,
         image,
         text: draft,
@@ -302,6 +305,7 @@ export function Windows() {
         projectSource: chat.id ? "" : target.source,
         revision: chat.revision,
       });
+      setEditOnce(false);
       localStorage.setItem("preferredAgent", source);
       if (!seen.current.has(job)) accepted.current.add(job);
       sync();
@@ -326,6 +330,7 @@ export function Windows() {
     Answer: string;
     Result: string;
     Status: string;
+    Folder: string;
     Started: number;
   };
   const submitted = useRef(new Set<string>());
@@ -334,15 +339,60 @@ export function Windows() {
   const syncing = useRef(false);
   const [offline, disconnect] = useState("");
   const [away, setAway] = useState(false);
+  const [writable, setWritable] = useState("");
+  const [editOnce, setEditOnce] = useState(false);
+  const canEdit =
+    chat &&
+    chat.source !== "claude" &&
+    !!writable &&
+    writable.toLowerCase() ===
+      (chat.id ? chat.directory : target?.directory)?.toLowerCase();
+  const [pushing, setPushing] = useState(false);
+  const [pushKey, setPushKey] = useState("");
+  useEffect(() => {
+    setEditOnce(false);
+  }, [chat?.id, chat?.source, directory]);
+  async function toggleNotifications() {
+    if (
+      !("serviceWorker" in navigator) ||
+      !("PushManager" in window) ||
+      !("Notification" in window)
+    )
+      throw Error("请使用支持通知的浏览器，iPhone 请从主屏幕打开");
+    if (!pushing && (await Notification.requestPermission()) !== "granted")
+      throw Error("未获得通知权限");
+    await navigator.serviceWorker.register("/notify.js");
+    const registration = await navigator.serviceWorker.ready;
+    const old = await registration.pushManager.getSubscription();
+    if (pushing) {
+      await request("notifications", { disable: true });
+      setPushing(false);
+      await old?.unsubscribe();
+      return;
+    }
+    const key = pushKey || (await request("notifications")).key;
+    const subscription =
+      old ||
+      (await registration.pushManager.subscribe({
+        userVisibleOnly: true,
+        applicationServerKey: key,
+      }));
+    await request("notifications", { subscription });
+    setPushing(true);
+  }
   const [ready, markReady] = useState(false);
   async function sync() {
     if (syncing.current) return;
     syncing.current = true;
     try {
-      const data: { tasks: Task[]; prefs: Record<string, Preference> } =
-        await request("sync");
+      const data: {
+        writable: string;
+        tasks: Task[];
+        prefs: Record<string, Preference>;
+      } = await request("sync");
       disconnect("");
       setPrefs(data.prefs || {});
+      setWritable(data.writable || "");
       const known = new Set(data.tasks.map((t) => t.ID));
       for (const task of data.tasks) {
         const id = task.Thread || "pending-" + task.ID;
@@ -351,7 +401,7 @@ export function Windows() {
         const pane = log.current;
         const follow =
           !pane || pane.scrollHeight - pane.scrollTop - pane.clientHeight < 100;
-        if (task.Status === "running") {
+        if (task.Status === "running" || task.Status === "approval") {
           accepted.current.add(task.ID);
           const pending: Conversation = {
             id,
@@ -368,6 +418,7 @@ export function Windows() {
             [key]: {
               chat: old[key]?.chat || existing,
               job: task.ID,
+              approval: task.Status === "approval" ? task.Folder : undefined,
               answer: task.Answer,
               text: task.Text,
               image: old[key]?.image || "",
@@ -496,9 +547,17 @@ export function Windows() {
       setPrefs(initial.prefs || {});
       localStorage.removeItem("threadPreferences");
       for (const task of initial.tasks)
-        if (task.Status !== "running") seen.current.add(task.ID);
+        if (task.Status !== "running" && task.Status !== "approval")
+          seen.current.add(task.ID);
       await load();
       markReady(true);
+      if (!local)
+        request("notifications")
+          .then((r) => {
+            setPushing(r.enabled);
+            setPushKey(r.key);
+          })
+          .catch(() => {});
     });
   }, []);
   async function read(t: Thread) {
@@ -550,6 +609,15 @@ export function Windows() {
         <header>
           <Layers size={21} color="#128572" />
           <strong>AgentGate</strong>
+          {!local && (
+            <button
+              title={pushing ? "关闭通知" : "开启通知"}
+              disabled={!!busy}
+              onClick={() => run("更新通知", toggleNotifications)}
+            >
+              {pushing ? <BellRing size={18} /> : <Bell size={18} />}
+            </button>
+          )}
           {local && (
             <button
               title="配对手机"
@@ -695,7 +763,13 @@ export function Windows() {
                     {title(t)}
                   </b>
                   {(jobs[keyOf(t)] || notices[keyOf(t)]) && (
-                    <em>{jobs[keyOf(t)] ? "正在回复…" : notices[keyOf(t)]}</em>
+                    <em>
+                      {jobs[keyOf(t)]?.approval
+                        ? "等你确认"
+                        : jobs[keyOf(t)]
+                          ? "正在回复…"
+                          : notices[keyOf(t)]}
+                    </em>
                   )}
                   <small>
                     <time>
@@ -834,7 +908,31 @@ export function Windows() {
           </button>
         )}
         {offline && <aside>{offline}</aside>}
-        {(error || busy || active) && (
+        {active?.approval && (
+          <div className="approval">
+            <strong>允许本次任务修改文件并运行命令？</strong>
+            <code>{active.approval}</code>
+            <button
+              onClick={() =>
+                request("sync", { stop: active.job })
+                  .then(() => sync())
+                  .catch(() => fail("拒绝失败"))
+              }
+            >
+              拒绝
+            </button>
+            <button
+              onClick={() =>
+                request("sync", { approve: active.job })
+                  .then(() => sync())
+                  .catch(() => fail("确认失败"))
+              }
+            >
+              允许本次
+            </button>
+          </div>
+        )}
+        {(error || busy || (active && !active.approval)) && (
           <aside role="status">{error || busy || "正在回复…"}</aside>
         )}
         {chat && !active && !chat.revision && (
@@ -931,7 +1029,13 @@ export function Windows() {
               disabled={locked}
               value={draft}
               onChange={(e) => write(e.target.value)}
-              placeholder={chat.id ? "继续对话 · 只读模式" : "想问点什么？"}
+              placeholder={
+                canEdit && editOnce
+                  ? "本次可修改文件，发送后需确认"
+                  : chat.id
+                    ? "继续对话 · 只读模式"
+                    : "想问点什么？"
+              }
               onPaste={(e) => {
                 const f = e.clipboardData.files[0];
                 if (f) {
@@ -971,7 +1075,18 @@ export function Windows() {
                   <option key={m}>{m}</option>
                 ))}
               </select>
-              <small>只读</small>
+              {canEdit && !active ? (
+                <button
+                  className="permission"
+                  type="button"
+                  aria-pressed={editOnce}
+                  onClick={() => setEditOnce(!editOnce)}
+                >
+                  {editOnce ? "本次可修改" : "只读"}
+                </button>
+              ) : (
+                !active && <small>只读</small>
+              )}
               {active ? (
                 <button
                   type="button"
@@ -1080,7 +1195,7 @@ export function Windows() {
             <QRCodeSVG value={pair.url} size={192} marginSize={3} />
             <p>同一局域网扫码 · 两分钟内有效</p>
             <small>临时证书 SHA-256</small>
-            <code>{pair.fingerprint}</code>
+            <code>{pair.fingerprint || new URL(pair.url).hostname}</code>
             <button
               onClick={() =>
                 run("正在断开", async () => {

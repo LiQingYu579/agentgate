@@ -12,6 +12,7 @@ import (
 )
 
 type prompt struct {
+	Write                                                   bool
 	Source, ProjectSource, ID, Revision, Model, Text, Image string
 	Before                                                  int64
 	Job                                                     string

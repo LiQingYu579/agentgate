@@ -14,7 +14,9 @@ import (
 	"math/big"
 	"net"
 	"net/http"
+	"net/url"
 	"os"
+	"path/filepath"
 	"regexp"
 	"strings"
 	"sync"
@@ -22,6 +24,7 @@ import (
 )
 
 type bridge struct {
+	publicHost, writable       string
 	file                       string
 	state                      settings
 	tasks                      map[string]*task
@@ -36,7 +39,7 @@ type bridge struct {
 func (b *bridge) auth(w http.ResponseWriter, r *http.Request) bool {
 	b.mu.Lock()
 	defer b.mu.Unlock()
-	local := r.TLS == nil
+	local := r.TLS == nil && r.Host == "127.0.0.1:41818"
 	switch r.URL.Path {
 	case "/bridge/pair":
 		if local && b.phone != "" {
@@ -50,6 +53,7 @@ func (b *bridge) auth(w http.ResponseWriter, r *http.Request) bool {
 			b.deadline = time.Time{}
 			token := rand.Text()
 			next := b.state
+			next.Subscription = nil
 			next.Device = deviceHash(token)
 			next.Expires = time.Now().Add(30 * 24 * time.Hour)
 			if b.save(next) != nil {
@@ -64,6 +68,7 @@ func (b *bridge) auth(w http.ResponseWriter, r *http.Request) bool {
 		if local {
 			b.deadline = time.Time{}
 			next := b.state
+			next.Subscription = nil
 			next.Device = ""
 			next.Expires = time.Time{}
 			if b.save(next) != nil {
@@ -92,6 +97,10 @@ func (b *bridge) api(w http.ResponseWriter, r *http.Request) {
 	}
 	w.Header().Set("Content-Type", "application/json")
 	if !b.auth(w, r) {
+		return
+	}
+	if r.URL.Path == "/bridge/notifications" {
+		b.notifications(w, r)
 		return
 	}
 	if r.URL.Path == "/bridge/sources" {
@@ -179,10 +188,14 @@ func (b *bridge) api(w http.ResponseWriter, r *http.Request) {
 		}
 		defer b.active.Delete(key)
 	}
+	if q.Write && (r.URL.Path != "/bridge/start" || s.Pattern != "" || !b.canWrite(selected.Cwd)) {
+		http.Error(w, "电脑未授权修改此文件夹", 403)
+		return
+	}
 	s.send(w, r, selected, q, b)
 }
 
-func (b *bridge) serve(addr string, config *tls.Config) error {
+func (b *bridge) handler(addr string) http.Handler {
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /{$}", func(w http.ResponseWriter, r *http.Request) {
 		page, err := os.ReadFile("studio/mobile-dist/index.html")
@@ -197,10 +210,14 @@ func (b *bridge) serve(addr string, config *tls.Config) error {
 	mux.Handle("/", http.FileServer(http.Dir("studio/mobile-dist")))
 	handler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		scheme := "http"
-		if r.TLS != nil {
+		host := addr
+		if addr == "127.0.0.1:41819" {
+			host = b.publicHost
+			scheme = "https"
+		} else if r.TLS != nil {
 			scheme = "https"
 		}
-		if r.Host != addr || (r.Method == "POST" && r.Header.Get("Origin") != scheme+"://"+addr) {
+		if host == "" || r.Host != host || (r.Method == "POST" && r.Header.Get("Origin") != scheme+"://"+host) {
 			http.Error(w, "拒绝访问", 403)
 			return
 		}
@@ -209,7 +226,10 @@ func (b *bridge) serve(addr string, config *tls.Config) error {
 		w.Header().Set("Content-Security-Policy", "default-src 'self'; img-src 'self' data:; style-src 'self' 'unsafe-inline'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'")
 		mux.ServeHTTP(w, r)
 	})
-	server := http.Server{Addr: addr, Handler: handler, ReadHeaderTimeout: 5 * time.Second, TLSConfig: config}
+	return handler
+}
+func (b *bridge) serve(addr string, config *tls.Config) error {
+	server := http.Server{Addr: addr, Handler: b.handler(addr), ReadHeaderTimeout: 5 * time.Second, TLSConfig: config}
 	if config != nil {
 		return server.ListenAndServeTLS("", "")
 	}
@@ -217,6 +237,8 @@ func (b *bridge) serve(addr string, config *tls.Config) error {
 }
 func main() {
 	lan := flag.String("lan", "", "private IPv4 for phone pairing")
+	public := flag.String("public", "", "trusted HTTPS origin forwarded to 127.0.0.1:41819")
+	writeDir := flag.String("allow-write", "", "one local directory eligible for approved Codex writes")
 	flag.Parse()
 	dir, err := os.UserHomeDir()
 	if err != nil {
@@ -229,7 +251,22 @@ func main() {
 	for _, id := range strings.Split(os.Getenv("AG_TEST_THREADS"), ",") {
 		b.testThreads[id] = true
 	}
-	if *lan != "" {
+	if *writeDir != "" {
+		path, err := filepath.EvalSymlinks(*writeDir)
+		if err != nil || !filepath.IsAbs(path) || filepath.Dir(path) == path || strings.HasPrefix(path, `\\`) {
+			log.Fatal("请指定本机项目绝对路径")
+		}
+		b.writable = path
+	}
+	if *public != "" {
+		u, err := url.Parse(*public)
+		if err != nil || u.Scheme != "https" || u.Hostname() == "" || u.User != nil || *public != "https://"+u.Host || !strings.Contains(u.Hostname(), ".") {
+			log.Fatal("请指定固定 HTTPS 域名")
+		}
+		b.publicHost = u.Host
+		b.phone = *public
+		go func() { log.Fatal(b.serve("127.0.0.1:41819", nil)) }()
+	} else if *lan != "" {
 		ip := net.ParseIP(*lan)
 		if ip.To4() == nil || !ip.IsPrivate() {
 			log.Fatal("需要局域网 IPv4 地址")
@@ -256,4 +293,11 @@ func main() {
 	}
 	log.Print("http://127.0.0.1:41818")
 	log.Fatal(b.serve("127.0.0.1:41818", nil))
+}
+func (b *bridge) canWrite(dir string) bool {
+	if b.writable == "" {
+		return false
+	}
+	resolved, err := filepath.EvalSymlinks(strings.TrimPrefix(dir, `\\?\`))
+	return err == nil && strings.EqualFold(resolved, b.writable)
 }

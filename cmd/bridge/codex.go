@@ -132,6 +132,9 @@ func (c *rpc) ask(t *entry, q prompt, emit func(string)) error {
 		input = append(input, params{"type": "image", "url": q.Image})
 	}
 	args := params{"threadId": t.ID, "input": input, "sandboxPolicy": params{"type": "readOnly", "networkAccess": false}, "approvalPolicy": "never"}
+	if q.Write {
+		args["sandboxPolicy"] = params{"type": "workspaceWrite", "writableRoots": []string{t.Cwd}, "networkAccess": false, "excludeTmpdirEnvVar": true, "excludeSlashTmp": true}
+	}
 	if q.Model != "" {
 		args["model"] = q.Model
 	}
