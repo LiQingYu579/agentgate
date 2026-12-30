@@ -48,7 +48,7 @@ async function browser(initialHash, expireOnHosts = false) {
     './style.css': {},
     './workspace.css': {},
     './start': { startView: () => node('workspace') },
-    './workspace': { attachWorkspace: () => () => {} },
+    './workspace': { attachWorkspace: () => () => {}, clearTabs() {} },
     './chat': { clearChats() {}, chatView: id => { taskID = id; return { root: node('chat'), dispose() {} } } },
     './api': { api, ApiError },
     './dom': { h: node, mount, timeAgo() {} },

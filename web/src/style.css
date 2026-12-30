@@ -1,3 +1,8 @@
+.change-tree { font-size: 13px; max-height: 32vh; overflow: auto; }
+.change-tree summary { padding-block: 6px; cursor: pointer; }
+.change-tree details { margin-left: 12px; }
+.change-tree button { background: transparent; color: var(--text); display: block; text-align: left; min-height: 34px; overflow-wrap: anywhere; }
+.change-tree button:hover { background: var(--bg); }
 :root {
   color-scheme: light dark;
   --bg: #f6f6f4;

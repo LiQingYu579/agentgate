@@ -161,7 +161,28 @@ export function submissionDiffView(taskID: number, submissionID: number, guard: 
       }
     }
     pick.addEventListener('change', () => void loadFile())
-    mount(region, ...(scopeField ? [scopeField] : []), comparison, h('label', { class: 'task-field' },
+    const tree = h('details', { class: 'change-tree' }, h('summary', {}, '变更目录'))
+    const folders = new Map<string, HTMLElement>()
+    diff.files.forEach((file, index) => {
+      const parts = file.path.split('/')
+      const name = parts.pop()!
+      let parent: HTMLElement = tree
+      let path = ''
+      for (const part of parts) {
+        path += '/' + part
+        if (!folders.has(path)) {
+          const directory = h('details', { open: true }, h('summary', {}, part))
+          folders.set(path, directory)
+          parent.append(directory)
+        }
+        parent = folders.get(path)!
+      }
+      parent.append(h('button', { type: 'button', title: file.path, onclick: () => {
+        pick.value = String(index)
+        void loadFile()
+      } }, name))
+    })
+    mount(region, ...(scopeField ? [scopeField] : []), comparison, tree, h('label', { class: 'task-field' },
       `${diff.files.length} 个文件${diff.truncated ? '（列表已截断）' : ''}`, pick), preview)
     void loadFile()
   }

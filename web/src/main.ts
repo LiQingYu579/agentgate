@@ -4,7 +4,7 @@
 
 import './style.css'
 import './workspace.css'
-import { attachWorkspace, decorateBoard } from './workspace'
+import { attachWorkspace, clearTabs, decorateBoard } from './workspace'
 import { startView } from './start'
 import { api, ApiError, type Host, type User } from './api'
 import { h, mount, timeAgo } from './dom'
@@ -55,6 +55,7 @@ async function guarded<T>(p: Promise<T>): Promise<T> {
     if (e instanceof ApiError && e.status === 401) {
       rememberReturnLink()
       clearChats()
+      clearTabs()
       me = null
       go('#/login')
     }
@@ -189,6 +190,7 @@ async function hostsView() {
               await api.logout().catch(() => {})
               clearComposerDrafts()
               clearChats()
+              clearTabs()
               me = null
               go('#/login')
             },
