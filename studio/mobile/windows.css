@@ -7,6 +7,7 @@
 .win .rail,
 .win .reader,
 .win .inbox {
+  margin: 0;
   display: flex;
   min-height: 0;
   min-width: 0;
@@ -100,17 +101,22 @@
   background: var(--bg);
   transform: translateX(-50%);
 }
-@media (max-width: 959px) {
+.win .compact-brand {
+  display: none;
+}
+.win .inbox button.upgrade {
+  color: var(--ok);
+  background: var(--bg);
+}
+@media (width < 960px) {
   .win {
-    grid-template-columns: 100%;
+    grid-template-columns: 288px minmax(0, 1fr);
   }
-  .win .rail,
-  .win.opened .inbox,
-  .win:not(.opened) .reader {
+  .win .rail {
     display: none;
   }
-  .win .filters,
-  .win .back {
+  .win .compact-brand,
+  .win .filters {
     display: flex;
     gap: 8px;
   }
@@ -122,6 +128,18 @@
     min-width: 0;
     height: 40px;
     padding: 0 6px;
+  }
+}
+@media (width < 720px) {
+  .win {
+    grid-template-columns: 100%;
+  }
+  .win.opened .inbox,
+  .win:not(.opened) .reader {
+    display: none;
+  }
+  .win .back {
+    display: flex;
   }
 }
 .win header,

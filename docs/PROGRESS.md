@@ -4,6 +4,8 @@
 
 ## Windows 对话预览
 
+41818 页面宽度达到 960px 时显示三栏，720 至 959px 显示列表和正文两栏，更窄时使用单栏。浏览器重新获得焦点时检查前端版本，更新后可手动重新加载。旧版标签首次需用浏览器刷新。已在 375、852 和 1280px 下验证布局与更新提示。
+
 在仓库根目录运行 `npm --prefix studio ci`、`npm --prefix studio run mobile`，确认 PATH 中的 codex 支持 app-server，然后运行 `go run ./cmd/bridge -lan 本机局域网IPv4`。省略 -lan 时只在本机提供对话。电脑打开 http://127.0.0.1:41818 ，点击配对手机。同一局域网的手机扫码连接 HTTPS 41809，首次核对弹窗里的 SHA-256 临时证书指纹。证书有效期 24 小时，重启重新生成。二维码一次有效，两分钟过期，手机授权持续八小时或直到撤销、重新配对、关闭标签页或重启服务。
 
 手机可访问当前用户的两套 Codex 和 Claude Code 会话。Codex 只读沙箱和 Claude Code 禁用工具的续聊都会写入原对话历史。避免两端同时发言。Cursor 原生 agent-transcripts、Pi、Copilot CLI 仅尝试读取本地 JSONL，尚缺真机样本。Windows 预览独立于 .42。

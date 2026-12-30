@@ -45,6 +45,27 @@ async function request(
   return response.json();
 }
 export function Windows() {
+  const [upgrade, setUpgrade] = useState(false);
+  useEffect(() => {
+    const selector = 'script[type="module"][src]';
+    const current = document.querySelector(selector)?.getAttribute("src");
+    async function checkVersion() {
+      try {
+        const response = await fetch("/", { cache: "no-store" });
+        if (!response.ok) return;
+        const page = new DOMParser().parseFromString(
+          await response.text(),
+          "text/html",
+        );
+        const latest = page.querySelector(selector)?.getAttribute("src");
+        if (latest && current && latest !== current) setUpgrade(true);
+      } catch {
+        // Retry when the tab regains focus.
+      }
+    }
+    window.addEventListener("focus", checkVersion);
+    return () => window.removeEventListener("focus", checkVersion);
+  }, []);
   const [source, select] = useState("");
   const [threads, setThreads] = useState<Thread[]>([]);
   const [chat, open] = useState<Conversation>();
@@ -89,7 +110,7 @@ export function Windows() {
     const all: Thread[] = lists.flat().sort((a, b) => b.updated - a.updated);
     setThreads(all);
     if (chat) await read(chat);
-    else if (all.length && matchMedia("(min-width:960px)").matches)
+    else if (all.length && matchMedia("(min-width:720px)").matches)
       await read(all[0]);
   }
   useEffect(() => {
@@ -176,6 +197,7 @@ export function Windows() {
       </div>
       <div className="inbox">
         <header>
+          <Layers className="compact-brand" size={19} color="#138568" />
           <strong>{project || agents[source] || "最近对话"}</strong>
           {local && (
             <button
@@ -192,13 +214,29 @@ export function Windows() {
             </button>
           )}
           <button
-            title="刷新"
+            title="刷新对话列表"
             disabled={!!busy}
             onClick={() => run("刷新中", load)}
           >
             <RefreshCw size={17} />
           </button>
         </header>
+        {upgrade && (
+          <button
+            className="upgrade"
+            disabled={!!busy}
+            onClick={() => {
+              if (
+                (draft || [...drafts.current.values()].some(Boolean)) &&
+                !confirm("重新加载会清除未发送的草稿，继续吗？")
+              )
+                return;
+              location.reload();
+            }}
+          >
+            <RefreshCw size={16} /> 新版本可用，重新加载
+          </button>
+        )}
         <label>
           <Search size={17} />
           <input
