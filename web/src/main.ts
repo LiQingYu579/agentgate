@@ -3,6 +3,8 @@
 // 好处：刷新页面会回到同一个地方；终端页刷新后会自动重新接上 tmux。
 
 import './style.css'
+import './workspace.css'
+import { attachWorkspace } from './workspace'
 import { api, ApiError, type Host, type User } from './api'
 import { h, mount, timeAgo } from './dom'
 import { terminalView } from './terminal'
@@ -463,7 +465,8 @@ async function route() {
   if ((m = path.match(/^\/tasks\/(\d+)\/chat$/))) {
     const view = chatView(Number(m[1]), guarded)
     mount(app, view.root)
-    cleanup = view.dispose
+    const detach = attachWorkspace(view.root, Number(m[1]), guarded)
+    cleanup = () => { detach(); view.dispose() }
     return
   }
   if ((m = path.match(/^\/host\/(\d+)$/))) return hostView(Number(m[1]))

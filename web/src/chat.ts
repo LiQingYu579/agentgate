@@ -124,7 +124,7 @@ export function chatView(id: number, guard: Guard) {
   async function acknowledge() {
     const page = s.page
     if (!page?.reply || marking || !s.follow || document.hidden || !document.hasFocus?.() ||
-        !ready || signal.aborted || !unread(s)) return
+        !ready || signal.aborted || !unread(s) || !log.clientHeight || getComputedStyle(log).visibility === 'hidden') return
     marking = true
     try {
       await guard(api.markChatRead(id, page.thread, page.reply))
@@ -230,9 +230,10 @@ export function chatView(id: number, guard: Guard) {
       title.textContent = task.title + ' · 详情'
       terminal.href = `#/term/${task.host_id}/${encodeURIComponent(task.lead.name)}?task=${id}&role=lead&from=chat`
       terminal.hidden = false
-      mount(strip, ...list.filter(t => t.chat && (t.id === id || t.latest?.kind !== 'approved')).map(t =>
+      mount(strip, h('h2', {}, '项目与会话'), ...list.filter(t => t.chat && !t.archived_at || t.id === id).map(t =>
         h('a', { href: `#/tasks/${t.id}/chat`, 'aria-current': t.id === id ? 'page' : undefined,
-          'data-chat': t.id === id ? undefined : String(t.id) }, `#${t.id} ${t.title}`)))
+          'data-chat': t.id === id || t.latest?.kind === 'approved' ? undefined : String(t.id) },
+          h('small', {}, t.project || '任务', ' · #' + t.id), h('span', {}, t.title))))
       strip.querySelector<HTMLElement>('[aria-current]')?.scrollIntoView({ inline: 'nearest', block: 'nearest' })
       initialized = true
       if (s.page) draw(s.page)

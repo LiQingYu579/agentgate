@@ -108,7 +108,9 @@ function workbench(tasks: WorkbenchTask[], search: HTMLInputElement, filters: HT
     const rows = h('div', { class: 'list' }, ...group.map(({ task, label }) =>
       h('div', { class: 'task-list-entry' }, h('a', { class: 'row task-row', href: `#/tasks/${task.id}` },
         h('span', { class: 'task-role' }, h('span', { class: 'name' }, h('span', { class: 'task-number' }, '#' + task.id + ' '), task.title),
-          projectLabel(task), h('span', { class: 'hint mono' }, task.lead.name)),
+          projectLabel(task), h('span', { class: 'hint', title: task.lead.name },
+            task.lead_model || (task.chat ? 'Codex' : task.lead.name),
+            task.latest?.created_at ? ' · ' + new Date(task.latest.created_at * 1000).toLocaleString('zh-CN') : '')),
         h('span', { class: 'workbench-status' }, label)),
       task.chat ? h('a', { class: 'chat-open', 'data-chat': id === 'done' || id === 'archived' ? undefined : String(task.id), href: `#/tasks/${task.id}/chat` }, '聊天') : null)))
     const details = id === 'done' || id === 'archived' ? disclosure(title, 'workbench-' + id, rows) : null
