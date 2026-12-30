@@ -135,6 +135,7 @@ export interface Task extends ReviewChoice {
 
 export interface ChatMessage { id: string; role: 'user' | 'assistant'; text: string }
 export interface ChatPage {
+  read?: boolean
   approved?: boolean
   thread: string
   status: string
@@ -283,6 +284,8 @@ export const api = {
   task: (id: number, signal?: AbortSignal) => readStatus<TaskDetail>(`/api/tasks/${id}`, signal),
   chat: (id: number, signal: AbortSignal, cursor = '', preview = false) =>
     readStatus<ChatPage>(`/api/tasks/${id}/chat?${preview ? 'preview=1' : 'cursor=' + encodeURIComponent(cursor)}`, signal),
+  markChatRead: (id: number, thread: string, reply: string) =>
+    request<boolean>('POST', `/api/tasks/${id}/chat/read`, { thread, reply }),
   sendChat: (id: number, data: {thread: string; after: string; text: string; key: string}) =>
     request<{turn: string}>('POST', `/api/tasks/${id}/chat`, data),
   submissionDiff: (task: number, submission: number, compare: DiffComparison, file?: number) => request<SubmissionDiff>('GET',

@@ -18,6 +18,29 @@ func openTest(t *testing.T) *Store {
 	return s
 }
 
+func TestChatReadIsolation(t *testing.T) {
+	s := openTest(t)
+	ctx := context.Background()
+	if _, err := s.db.Exec(`INSERT INTO users VALUES(1,'a','x',0),(2,'b','x',0);
+		INSERT INTO tasks VALUES(1,1,NULL,'test','lead','a','review','b')`); err != nil {
+		t.Fatal(err)
+	}
+	for _, reply := range []string{"new", "old", "old"} {
+		if err := s.MarkChatRead(ctx, 1, 1, "thread", reply); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, tc := range []struct {
+		user          int64
+		thread, reply string
+		want          bool
+	}{{1, "thread", "new", true}, {2, "thread", "new", false}, {1, "other", "new", false}, {1, "thread", "next", false}} {
+		if got, err := s.ChatRead(ctx, tc.user, 1, tc.thread, tc.reply); err != nil || got != tc.want {
+			t.Fatalf("%+v: %v %v", tc, got, err)
+		}
+	}
+}
+
 func TestUsersAndSessions(t *testing.T) {
 	ctx := context.Background()
 	s := openTest(t)

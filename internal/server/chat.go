@@ -28,7 +28,8 @@ func (s *Server) handleChat(w http.ResponseWriter, r *http.Request, u *store.Use
 		writeErr(w, 409, "仅支持已派工的独立主做，请返回任务页核对")
 		return
 	}
-	post := r.Method == http.MethodPost
+	receipt := strings.HasSuffix(r.URL.Path, "/chat/read")
+	post := r.Method == http.MethodPost && !receipt
 	var req struct{ Thread, After, Key, Text string }
 	if post {
 		if !readJSON(w, r, &req) {
@@ -50,17 +51,39 @@ func (s *Server) handleChat(w http.ResponseWriter, r *http.Request, u *store.Use
 		writeErr(w, 409, "原主做已断开或切换，请回任务页检查终端")
 		return
 	}
-	page, err := s.cfg.Relay.Chat(ctx, target, cursor, post || r.URL.Query().Get("preview") == "1")
+	page, err := s.cfg.Relay.Chat(ctx, target, cursor, receipt || post || r.URL.Query().Get("preview") == "1")
 	if err != nil {
 		writeErr(w, 409, err.Error())
 		return
 	}
+	if receipt {
+		var seen struct{ Thread, Reply string }
+		if !readJSON(w, r, &seen) {
+			return
+		}
+		if cursor != "" || seen.Thread != task.ChatThread || seen.Reply == "" || seen.Reply != page.Reply {
+			writeErr(w, 409, "对话有更新，请重新查看")
+			return
+		}
+		if err := s.store.MarkChatRead(ctx, u.ID, id, seen.Thread, seen.Reply); err != nil {
+			writeErr(w, 500, "保存阅读状态失败")
+			return
+		}
+		writeJSON(w, 200, true)
+		return
+	}
 	approved := task.Latest != nil && task.Latest.Kind == "approved"
 	if !post {
+		read, err := s.store.ChatRead(ctx, u.ID, id, task.ChatThread, page.Reply)
+		if err != nil {
+			writeErr(w, 500, "读取阅读状态失败")
+			return
+		}
 		writeJSON(w, 200, struct {
 			relay.ChatPage
 			Approved bool `json:"approved"`
-		}{page, approved})
+			Read     bool `json:"read"`
+		}{page, approved, read})
 		return
 	}
 	if page.Last != req.After || page.Status != "idle" || approved {

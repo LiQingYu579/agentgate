@@ -19,6 +19,13 @@ CREATE TABLE IF NOT EXISTS tasks (
 	reviewer_identity TEXT NOT NULL
 );
 CREATE INDEX IF NOT EXISTS tasks_user ON tasks(user_id, id);
+CREATE TABLE IF NOT EXISTS chat_reads (
+    task_id INTEGER NOT NULL REFERENCES tasks(id) ON DELETE CASCADE,
+    user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    thread TEXT NOT NULL,
+    reply TEXT NOT NULL,
+    PRIMARY KEY(task_id,user_id,thread,reply)
+) WITHOUT ROWID;
 CREATE TABLE IF NOT EXISTS task_launches (
 	task_id INTEGER PRIMARY KEY REFERENCES tasks(id) ON DELETE CASCADE,
 	user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,

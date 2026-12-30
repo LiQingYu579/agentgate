@@ -100,22 +100,58 @@ function taskListStatus(task: WorkbenchTask): { group: typeof workbenchGroups[nu
   return { group: 'action', label: kind === 'changes_requested' ? '等转达评审意见' : '等派工或提交' }
 }
 
-function renderWorkbench(tasks: WorkbenchTask[]) {
+function workbench(tasks: WorkbenchTask[], search: HTMLInputElement, filters: HTMLElement) {
   const entries = tasks.map((task) => ({ task, ...taskListStatus(task) }))
-  return workbenchGroups.flatMap(({ id, title }) => {
+  const sections = workbenchGroups.flatMap(({ id, title }) => {
     const group = entries.filter((entry) => entry.group === id)
     if (group.length === 0) return []
     const rows = h('div', { class: 'list' }, ...group.map(({ task, label }) =>
       h('div', { class: 'task-list-entry' }, h('a', { class: 'row task-row', href: `#/tasks/${task.id}` },
-        h('span', { class: 'task-role' }, h('span', { class: 'name' }, task.title),
+        h('span', { class: 'task-role' }, h('span', { class: 'name' }, h('span', { class: 'task-number' }, '#' + task.id + ' '), task.title),
           projectLabel(task), h('span', { class: 'hint mono' }, task.lead.name)),
         h('span', { class: 'workbench-status' }, label)),
       task.chat ? h('a', { class: 'chat-open', 'data-chat': id === 'done' || id === 'archived' ? undefined : String(task.id), href: `#/tasks/${task.id}/chat` }, '聊天') : null)))
-    if (id === 'done' || id === 'archived') {
-      return [h('section', { class: 'card workbench-group' }, disclosure(`${title}（${group.length}）`, `workbench-${id}`, rows))]
-    }
-    return [h('section', { class: 'workbench-group', 'data-group': id }, h('h2', {}, `${title}（${group.length}）`), rows)]
+    const details = id === 'done' || id === 'archived' ? disclosure(title, 'workbench-' + id, rows) : null
+    const heading = details?.querySelector('summary') ?? h('h2')
+    const section = h('section', { class: 'workbench-group', 'data-group': id }, details ?? heading, details ? null : rows)
+    const items = group.map(({ task, label }, index) => ({
+      row: rows.children[index] as HTMLElement,
+      number: '#' + task.id,
+      text: ['#' + task.id, task.title, task.project, task.target, task.lead.name, task.lead_model, label].join(' ').toLowerCase(),
+    }))
+    return [{ section, id, title, heading, details, items }]
   })
+  const empty = h('p', { class: 'hint', role: 'status' }, '没有匹配的任务。')
+  function update() {
+    const words = search.value.toLowerCase().split(/\s+/).filter(Boolean)
+    const selected = filters.querySelector('[aria-pressed="true"]')?.getAttribute('data-filter') || 'all'
+    const counts = new Map<string, number>()
+    let total = 0
+    let unreadCount = 0
+    for (const { section, id, heading, title, details, items } of sections) {
+      let count = 0
+      for (const { row, text, number } of items) {
+        const matches = words.every(word => /^#\d+$/.test(word) ? word === number : text.includes(word))
+        const unread = matches && !!row.querySelector('[data-unread]')
+        if (matches) count++
+        if (unread) unreadCount++
+        row.hidden = selected === 'unread' ? !unread : !matches
+      }
+      total += count
+      counts.set(id, count)
+      const visible = selected === 'unread' ? items.filter(item => !item.row.hidden).length : count
+      section.hidden = !visible || (selected !== 'all' && selected !== 'unread' && selected !== id)
+      heading.textContent = title + '（' + visible + '）'
+      if (details && !section.hidden && (words.length || selected === id)) details.open = true
+    }
+    counts.set('all', total)
+    counts.set('unread', unreadCount)
+    empty.hidden = !!counts.get(selected)
+    for (const button of filters.querySelectorAll('button')) {
+      button.querySelector('span')!.textContent = String(counts.get(button.dataset.filter!) ?? 0)
+    }
+  }
+  return { nodes: [...sections.map(item => item.section), empty], update }
 }
 
 function refreshOnReturn(signal: AbortSignal | undefined, refresh: () => void) {
@@ -128,13 +164,31 @@ function refreshOnReturn(signal: AbortSignal | undefined, refresh: () => void) {
 
 export function tasksView(guard: Guard, go: (hash: string) => void, signal?: AbortSignal) {
   const err = errorLine()
-  const list = h('section', { class: 'list', 'aria-label': '任务列表' }, h('p', { class: 'hint' }, '正在加载任务…'))
+  const list = h('section', { class: 'list', 'aria-label': '任务列表' })
   const createBody = h('div')
   const stopWatching = watchChats(list, guard)
   signal?.addEventListener('abort', stopWatching)
   const create = disclosure('新建任务', 'create-task', createBody)
-  const root = h('div', { class: 'page' }, heading('#/hosts', '← 主机', '任务'), err,
-    h('section', { class: 'card' }, create), list)
+  const search = h('input', { type: 'search', placeholder: '搜索任务、编号、项目或分支', 'aria-label': '搜索任务' })
+  const filters = h('div', { class: 'task-filters', role: 'group', 'aria-label': '任务状态' })
+  let update = () => {}
+  list.addEventListener('chatreadchange', () => update())
+  for (const { id, title } of [{ id: 'all', title: '全部' }, { id: 'unread', title: '未读' }, ...workbenchGroups]) {
+    const button = h('button', { type: 'button', 'data-filter': id, 'aria-pressed': String(id === 'all') }, title, h('span'))
+    button.onclick = () => {
+      for (const item of filters.children) item.setAttribute('aria-pressed', String(item === button))
+      update()
+    }
+    filters.append(button)
+  }
+  search.addEventListener('input', () => update())
+  const sync = h('span', { class: 'hint sync-time' }, '正在加载…')
+  let lastSync = ''
+  const header = heading('#/hosts', '← 主机', '任务')
+  header.append(h('span', { class: 'spacer' }), sync)
+  const board = h('div', { class: 'task-board', hidden: true }, filters, h('div', { class: 'list' }, search, list))
+  const root = h('div', { class: 'page task-page' }, header, err,
+    h('section', { class: 'card' }, create), board)
   const loadHosts = async () => {
     mount(createBody, h('p', { class: 'hint' }, '正在读取主机…'))
     try {
@@ -161,18 +215,26 @@ export function tasksView(guard: Guard, go: (hash: string) => void, signal?: Abo
       const tasks = await guard(api.tasks(signal))
       if (signal?.aborted || !root.isConnected) return
       err.hidden = true
+      lastSync = new Date().toLocaleTimeString('zh-CN', { hour12: false })
+      sync.textContent = tasks.length ? '已同步 ' + lastSync : '还没有任务'
       const key = JSON.stringify(tasks)
       if (key === rendered) return
       if (!rendered && tasks.length === 0) create.open = true
       rendered = key
       const opened = new Set(Array.from(list.querySelectorAll<HTMLDetailsElement>('details[open]'), node => node.dataset.disclosure))
-      mount(list, ...(tasks.length ? renderWorkbench(tasks) : [h('p', { class: 'hint' }, '还没有任务。')]))
+      board.hidden = !tasks.length
+      const view = workbench(tasks, search, filters)
+      mount(list, ...view.nodes)
+      update = view.update
+      update()
       for (const node of list.querySelectorAll<HTMLDetailsElement>('details[data-disclosure]')) {
         if (opened.has(node.dataset.disclosure)) node.open = true
       }
     } catch (error) {
-      if (!rendered) mount(list)
+      if (signal?.aborted) return
+      sync.textContent = lastSync ? '上次同步 ' + lastSync : ''
       showError(err, error)
+      if (rendered) err.prepend('刷新失败，当前显示上次结果。')
     } finally {
       loading = false
       if (!signal?.aborted && root.isConnected) {

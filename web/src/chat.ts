@@ -34,7 +34,10 @@ export function watchChats(root: HTMLElement, guard: Guard) {
     return Array.from(root.querySelectorAll<HTMLAnchorElement>('[data-chat]'))
   }
   function mark(a: HTMLAnchorElement, s: State) {
-    a.classList.toggle('unread', unread(s))
+    if (a.classList.toggle('unread', unread(s)) !== a.hasAttribute('data-unread')) {
+      a.toggleAttribute('data-unread', unread(s))
+      root.dispatchEvent(new Event('chatreadchange'))
+    }
     a.setAttribute('aria-label', a.textContent + (unread(s) ? '，有新回复' : ''))
   }
   async function tick() {
@@ -49,7 +52,7 @@ export function watchChats(root: HTMLElement, guard: Guard) {
         try {
           const info = await guard(api.chat(id, controller.signal, '', true))
           if (!a.isConnected || controller.signal.aborted || (s.page && s.page.thread !== info.thread)) return
-          s.seen ??= info.reply
+          if (info.read) s.seen = info.reply
           s.latest = info.reply
           mark(a, s)
         } catch { /* Offline tasks can still be opened in the terminal. */ }
@@ -117,10 +120,23 @@ export function chatView(id: number, guard: Guard) {
     }
   }
 
+  let marking = false
+  async function acknowledge() {
+    const page = s.page
+    if (!page?.reply || marking || !s.follow || document.hidden || !document.hasFocus() ||
+        !ready || signal.aborted || !unread(s)) return
+    marking = true
+    try {
+      await guard(api.markChatRead(id, page.thread, page.reply))
+      if (!signal.aborted && s.latest === page.reply) s.seen = page.reply
+    } catch { /* Retry after the next successful chat refresh. */ }
+    finally { marking = false }
+  }
+  window.addEventListener('focus', acknowledge, { signal })
   function remember() {
     s.top = log.scrollTop
     s.follow = log.scrollHeight - log.clientHeight - s.top < 32
-    if (s.follow) s.seen = s.latest
+    void acknowledge()
     jump.hidden = s.follow
     jump.textContent = unread(s) ? '有新回复 ↓' : '回到最新 ↓'
   }
@@ -131,6 +147,7 @@ export function chatView(id: number, guard: Guard) {
     const changed = first || JSON.stringify(page.messages) !== JSON.stringify(s.page?.messages)
     s.page = page
     s.latest = page.reply
+    if (page.read) s.seen = page.reply
     older.hidden = !page.cursor
     if (changed) mount(messages, ...page.messages.map(bubble))
     if (prepend) log.scrollTop += log.scrollHeight - height
