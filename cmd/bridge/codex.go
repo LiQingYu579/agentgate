@@ -97,40 +97,13 @@ func (t thread) summary() params {
 	}
 	return params{"id": t.ID, "title": name, "project": filepath.Base(t.Cwd), "updated": t.UpdatedAt}
 }
-func (t thread) view() params {
-	v := t.summary()
-	messages := []params{}
-	for _, turn := range t.Turns {
-		for _, i := range turn.Items {
-			switch i.Type {
-			case "userMessage":
-				for _, part := range i.Content {
-					if part.Type == "text" {
-						messages = append(messages, params{"user": true, "text": part.Text})
-					}
-				}
-			case "agentMessage":
-				messages = append(messages, params{"text": i.Text})
-			}
-		}
-	}
-	v["messages"] = messages
-	if n := len(t.Turns); n > 0 && t.Turns[n-1].Status == "completed" {
-		v["revision"] = t.Turns[n-1].ID
-	}
-	return v
-}
-func (c *rpc) read(id string) (thread, error) {
-	var r struct{ Thread thread }
-	err := c.call("thread/read", params{"threadId": id, "includeTurns": true}, &r)
-	return r.Thread, err
-}
-func (c *rpc) ask(t thread, text string) error {
+func (c *rpc) ask(t thread, revision, text string) error {
 	var resumed struct{ Thread thread }
 	if err := c.call("thread/resume", params{"threadId": t.ID, "cwd": t.Cwd, "sandbox": "read-only", "approvalPolicy": "never"}, &resumed); err != nil {
 		return err
 	}
-	if resumed.Thread.view()["revision"] != t.view()["revision"] {
+	turns := resumed.Thread.Turns
+	if len(turns) == 0 || turns[len(turns)-1].ID != revision || turns[len(turns)-1].Status != "completed" {
 		return errors.New("changed")
 	}
 	var started struct{ Turn turn }

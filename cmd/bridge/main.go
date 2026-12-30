@@ -16,7 +16,6 @@ import (
 	"net"
 	"net/http"
 	"os"
-	"path/filepath"
 	"regexp"
 	"strings"
 	"sync"
@@ -28,7 +27,7 @@ type bridge struct {
 	ticket, token, phone, fingerprint string
 	deadline, expiry                  time.Time
 	active                            sync.Map
-	homes                             map[string]string
+	sources                           map[string]source
 }
 
 func (b *bridge) auth(w http.ResponseWriter, r *http.Request) bool {
@@ -78,85 +77,92 @@ func (b *bridge) api(w http.ResponseWriter, r *http.Request) {
 	if !b.auth(w, r) {
 		return
 	}
-	var q struct{ Source, ID, Revision, Text string }
-	if json.NewDecoder(http.MaxBytesReader(w, r.Body, 65536)).Decode(&q) != nil || b.homes[q.Source] == "" {
+	if r.URL.Path == "/bridge/sources" {
+		labels := map[string]string{}
+		for k, s := range b.sources {
+			labels[k] = s.Label
+		}
+		json.NewEncoder(w).Encode(labels)
+		return
+	}
+	var q struct {
+		Source, ID, Revision, Text string
+		Before                     int64
+	}
+	if json.NewDecoder(http.MaxBytesReader(w, r.Body, 65536)).Decode(&q) != nil || b.sources[q.Source].Root == "" {
 		http.Error(w, "来源不可用", 400)
 		return
 	}
-	home := b.homes[q.Source]
-	if _, err := os.Stat(filepath.Join(home, "sessions")); err != nil {
-		http.Error(w, "找不到此来源的会话目录", 404)
-		return
-	}
-	writing := r.URL.Path == "/bridge/ask"
-	if writing {
-		if _, busy := b.active.LoadOrStore(q.ID, true); busy {
-			http.Error(w, "正在回复", 409)
-			return
-		}
-		defer b.active.Delete(q.ID)
-	}
-	ctx, cancel := context.WithTimeout(r.Context(), 3*time.Minute)
-	defer cancel()
-	c, err := connect(ctx, home)
+	s := b.sources[q.Source]
+	entries, err := s.list(r.Context())
 	if err != nil {
-		http.Error(w, "无法连接本机 Codex", 502)
+		http.Error(w, "无法读取本地索引", 503)
 		return
-	}
-	defer c.close()
-	var page struct {
-		Data       []thread
-		NextCursor string
-	}
-	input := params{"limit": 100, "sourceKinds": []string{"vscode", "cli", "exec"}, "sortKey": "updated_at"}
-	list := []params{}
-	found := false
-	for {
-		if err = c.call("thread/list", input, &page); err != nil {
-			http.Error(w, "无法读取对话列表", 502)
-			return
-		}
-		for _, t := range page.Data {
-			list = append(list, t.summary())
-			if t.ID == q.ID {
-				found = true
-			}
-		}
-		if found || page.NextCursor == "" {
-			break
-		}
-		input["cursor"] = page.NextCursor
-		page.NextCursor = ""
 	}
 	if r.URL.Path == "/bridge/list" {
+		list := []params{}
+		for _, e := range entries {
+			list = append(list, e.summary())
+		}
 		json.NewEncoder(w).Encode(list)
 		return
 	}
-	if !found || !uuid.MatchString(q.ID) {
+	var selected entry
+	for _, e := range entries {
+		if e.ID == q.ID {
+			selected = e
+			break
+		}
+	}
+	if selected.ID == "" {
 		http.Error(w, "找不到对话", 404)
 		return
 	}
-	t, err := c.read(q.ID)
-	if err != nil {
-		http.Error(w, "对话读取失败", 502)
+	if r.URL.Path == "/bridge/read" {
+		v, err := selected.page(s, q.Before)
+		if err != nil {
+			http.Error(w, "对话读取失败", 502)
+			return
+		}
+		json.NewEncoder(w).Encode(v)
 		return
 	}
-	if writing {
-		if strings.TrimSpace(q.Text) == "" || q.Revision == "" || t.view()["revision"] != q.Revision {
-			http.Error(w, "对话已更新或未结束，请刷新后查看", 409)
-			return
-		}
-		if c.ask(t, q.Text) != nil {
-			http.Error(w, "未确认回复，请先刷新对话", 502)
-			return
-		}
-		t, err = c.read(q.ID)
-		if err != nil {
-			http.Error(w, "请刷新查看最新消息", 502)
-			return
+	if r.URL.Path != "/bridge/ask" || (s.Pattern != "" && selected.session == "") {
+		http.Error(w, "仅支持浏览历史", 403)
+		return
+	}
+	if _, busy := b.active.LoadOrStore(q.ID, true); busy {
+		http.Error(w, "正在回复", 409)
+		return
+	}
+	defer b.active.Delete(q.ID)
+	ctx, cancel := context.WithTimeout(r.Context(), 3*time.Minute)
+	defer cancel()
+	current, err := selected.page(s, 0)
+	if err != nil || q.Revision == "" || strings.TrimSpace(q.Text) == "" || current["revision"] != q.Revision {
+		http.Error(w, "对话已更新或未结束，请刷新后查看", 409)
+		return
+	}
+	if selected.session != "" {
+		err = selected.askClaude(ctx, q.Text)
+	} else {
+		var c *rpc
+		c, err = connect(ctx, s.Root)
+		if err == nil {
+			defer c.close()
+			err = c.ask(selected.thread, q.Revision, q.Text)
 		}
 	}
-	json.NewEncoder(w).Encode(t.view())
+	if err != nil {
+		http.Error(w, "未确认回复，请先刷新对话", 502)
+		return
+	}
+	v, err := selected.page(s, 0)
+	if err != nil {
+		http.Error(w, "请刷新查看最新消息", 502)
+		return
+	}
+	json.NewEncoder(w).Encode(v)
 }
 
 func (b *bridge) serve(addr string, config *tls.Config) error {
@@ -199,7 +205,7 @@ func main() {
 	if err != nil {
 		log.Fatal(err)
 	}
-	b := &bridge{homes: map[string]string{"desktop": filepath.Join(dir, ".codex"), "cursor": filepath.Join(dir, ".codex-cursor-official")}}
+	b := &bridge{sources: sources(dir)}
 	if *lan != "" {
 		ip := net.ParseIP(*lan)
 		if ip.To4() == nil || !ip.IsPrivate() {

@@ -1,12 +1,128 @@
 .win {
-  display: flex;
-  flex-direction: column;
+  display: grid;
   height: 100dvh;
-  max-width: 780px;
+  grid-template-columns: 210px 330px minmax(0, 1fr);
   background: var(--card);
-  margin: auto;
-  padding: env(safe-area-inset-top) 16px max(10px, env(safe-area-inset-bottom));
+}
+.win .rail,
+.win .reader,
+.win .inbox {
+  display: flex;
+  min-height: 0;
+  min-width: 0;
+  flex-direction: column;
+  padding: env(safe-area-inset-top) 14px max(12px, env(safe-area-inset-bottom));
   gap: 10px;
+  border-right: 1px solid var(--line);
+}
+.win .reader {
+  padding-inline: clamp(16px, 3vw, 58px);
+}
+.win .rail {
+  background: var(--bg);
+  overflow: auto;
+  gap: 4px;
+}
+.win .rail button {
+  justify-content: flex-start;
+  min-height: 36px;
+  flex-shrink: 0;
+}
+.win .rail button span {
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+.win .rail button small {
+  margin: 0 0 0 auto;
+}
+.win .rail h3 {
+  font-size: 12px;
+  color: var(--muted);
+  margin: 18px 6px 6px;
+}
+.win .rail header {
+  margin-bottom: 12px;
+}
+.win .rail button[aria-pressed="true"],
+.win .inbox button[aria-pressed="true"] {
+  background: color-mix(in srgb, #169e80 12%, var(--card));
+  border-radius: 6px;
+}
+.win .inbox section button {
+  padding: 11px 10px;
+}
+.win .inbox b {
+  margin: 5px 0;
+}
+.win .inbox small {
+  font-size: 12px;
+  margin: 0;
+}
+.win time {
+  float: right;
+}
+.win .filters,
+.win .back {
+  display: none;
+}
+.win .reader section {
+  overflow-anchor: none;
+}
+.win .reader header small {
+  font-weight: 400;
+}
+.win .reader form {
+  border: 1px solid var(--line);
+  background: var(--card);
+}
+.win i {
+  display: inline-block;
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  margin-right: 6px;
+  background: currentColor;
+}
+.win .cursor {
+  color: #8876cf;
+}
+.win .desktop {
+  color: #148c79;
+}
+.win .claude {
+  color: #d66d45;
+}
+.win > aside {
+  position: fixed;
+  bottom: 14px;
+  left: 50%;
+  background: var(--bg);
+  transform: translateX(-50%);
+}
+@media (max-width: 959px) {
+  .win {
+    grid-template-columns: 100%;
+  }
+  .win .rail,
+  .win.opened .inbox,
+  .win:not(.opened) .reader {
+    display: none;
+  }
+  .win .filters,
+  .win .back {
+    display: flex;
+    gap: 8px;
+  }
+  .win .filters select {
+    border: 1px solid var(--line);
+    border-radius: 6px;
+    background: var(--card);
+    flex: 1;
+    min-width: 0;
+    height: 40px;
+    padding: 0 6px;
+  }
 }
 .win header,
 .win button,
