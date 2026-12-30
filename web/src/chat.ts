@@ -123,7 +123,7 @@ export function chatView(id: number, guard: Guard) {
   let marking = false
   async function acknowledge() {
     const page = s.page
-    if (!page?.reply || marking || !s.follow || document.hidden || !document.hasFocus() ||
+    if (!page?.reply || marking || !s.follow || document.hidden || !document.hasFocus?.() ||
         !ready || signal.aborted || !unread(s)) return
     marking = true
     try {
