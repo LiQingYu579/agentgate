@@ -1,8 +1,15 @@
 import { SquarePen, Square, ImagePlus } from "lucide-react";
-import { Folder, Layers, MessagesSquare, Bot } from "lucide-react";
+import {
+  Folder,
+  Layers,
+  Users,
+  Bot,
+  Terminal,
+  ArrowUpRight,
+} from "lucide-react";
 import { useEffect, useState, useRef } from "react";
 import {
-  Monitor,
+  FlaskConical,
   ArrowLeft,
   ArrowUp,
   RefreshCw,
@@ -17,6 +24,8 @@ import remarkGfm from "remark-gfm";
 import "./windows.css";
 
 type Thread = {
+  test?: boolean;
+  directory?: string;
   source: string;
   id: string;
   title: string;
@@ -29,6 +38,12 @@ type Conversation = Thread & {
   messages: { text: string; user?: boolean }[];
 };
 type Pair = { url: string; fingerprint: string };
+const server = (
+  import.meta as ImportMeta & { env: { VITE_STUDIO_SERVER?: string } }
+).env.VITE_STUDIO_SERVER;
+function isTest(t: Thread) {
+  return !!t.test;
+}
 const local = location.protocol === "http:";
 const ticket = new URLSearchParams(location.hash.slice(1)).get("pair");
 if (ticket) history.replaceState(null, "", "/");
@@ -99,12 +114,16 @@ export function Windows() {
   const [answer, setAnswer] = useState("");
   const controller = useRef<AbortController | null>(null);
   const picker = useRef<HTMLInputElement>(null);
+  const [tests, showTests] = useState(false);
+  const composer = useRef<HTMLTextAreaElement>(null);
   const available = ["desktop", "cursor", "claude"];
   const directories = [
     ...new Map(
       threads
         .filter((t) => available.includes(t.source))
-        .map((t) => [t.project, t]),
+        .slice()
+        .reverse()
+        .map((t) => [t.directory || t.project, t]),
     ).values(),
   ];
   const [directory, setDirectory] = useState("");
@@ -128,11 +147,20 @@ export function Windows() {
   function create() {
     if (chat) drafts.current.set(chat.id, draft);
     const initial =
+      directories.find(
+        (t) => !project && t.directory && t.directory === chat?.directory,
+      ) ||
       directories.find((t) => t.project === (project || chat?.project)) ||
       directories[0];
     if (!initial) return;
     setDirectory(initial.id);
-    const agent = available.includes(source) ? source : "desktop";
+    const preferred =
+      source ||
+      chat?.source ||
+      localStorage.getItem("preferredAgent") ||
+      "desktop";
+    const agent = available.includes(preferred) ? preferred : "desktop";
+    requestAnimationFrame(() => composer.current?.focus());
     setEngine(agent);
     setModel("");
     setImage("");
@@ -143,7 +171,7 @@ export function Windows() {
       project: initial.project,
       source: agent,
       updated: 0,
-      title: "新建对话",
+      title: "普通对话",
       revision: "new",
       messages: [],
       before: 0,
@@ -209,8 +237,20 @@ export function Windows() {
               requestAnimationFrame(() => end.current?.scrollIntoView());
             }
             if (event.conversation) {
-              const result = { ...event.conversation, source };
+              const result = {
+                ...event.conversation,
+                source,
+                directory: chat.id ? chat.directory : target.directory,
+                test: chat.test,
+              };
+              localStorage.setItem("preferredAgent", source);
               open(result);
+              if (!chat.id) {
+                select("");
+                filter("");
+                search("");
+                showTests(false);
+              }
               write("");
               setImage("");
               drafts.current.delete(chat.id);
@@ -252,7 +292,7 @@ export function Windows() {
     if (chat) {
       if (chat.id) await read(chat);
     } else if (all.length && matchMedia("(min-width:720px)").matches)
-      await read(all[0]);
+      await read(all.find((t) => !isTest(t)) || all[0]);
   }
   useEffect(() => {
     document.title = "AgentGate · 对话";
@@ -271,12 +311,13 @@ export function Windows() {
     setImage("");
     setModel("");
     setEngine("");
-    open({ ...result, source: t.source });
+    open({ ...t, ...result, source: t.source });
     requestAnimationFrame(() => end.current?.scrollIntoView());
   }
   const projects = [...new Set(threads.map((t) => t.project))];
   const filtered = threads.filter(
     (t) =>
+      tests === isTest(t) &&
       (!source || source === t.source) &&
       (!project || project === t.project) &&
       (t.title + " " + t.project + " " + agents[t.source])
@@ -292,64 +333,10 @@ export function Windows() {
     .sort((a, b) => b.count - a.count);
   return (
     <main className={"win " + (chat ? "opened" : "")}>
-      <div className="rail">
-        <header>
-          <Layers color="#138568" />
-          <strong>AgentGate</strong>
-        </header>
-        <button
-          aria-pressed={!source && !project}
-          onClick={() => {
-            select("");
-            filter("");
-            search("");
-          }}
-        >
-          <MessagesSquare size={17} />
-          全部对话<small>{threads.length}</small>
-        </button>
-        <h3>Agents</h3>
-        {options.map((a) => (
-          <button
-            key={a.key}
-            disabled={!a.count}
-            aria-pressed={source === a.key}
-            onClick={() => {
-              select(a.key === source ? "" : a.key);
-              filter("");
-            }}
-          >
-            <Bot className={a.key} size={17} />
-            {a.name}
-            <small>{a.count}</small>
-          </button>
-        ))}
-        <h3>项目</h3>
-        {projects.map((p) => (
-          <button
-            key={p}
-            aria-pressed={p === project}
-            onClick={() => {
-              filter(p === project ? "" : p);
-              select("");
-            }}
-          >
-            <Folder size={16} />
-            <span>{p}</span>
-          </button>
-        ))}
-      </div>
       <div className="inbox">
         <header>
-          <Layers className="compact-brand" size={19} color="#138568" />
-          <strong>{project || agents[source] || "最近对话"}</strong>
-          <button
-            title="新建对话"
-            disabled={!!busy || !target}
-            onClick={create}
-          >
-            <SquarePen size={19} />
-          </button>
+          <Layers size={21} color="#128572" />
+          <strong>AgentGate</strong>
           {local && (
             <button
               title="配对手机"
@@ -372,6 +359,30 @@ export function Windows() {
             <RefreshCw size={17} />
           </button>
         </header>
+        <nav aria-label="新建">
+          <button disabled={!!busy || !target} onClick={create}>
+            <SquarePen size={18} />
+            新建普通对话
+          </button>
+          {server && (
+            <>
+              <a href={server + "/#/new/team"} target="_blank" rel="noreferrer">
+                <Users size={17} />多 Agent 协作
+                <small>{new URL(server).hostname}</small>
+                <ArrowUpRight size={15} />
+              </a>
+              <a
+                href={server + "/#/new/terminal"}
+                target="_blank"
+                rel="noreferrer"
+              >
+                <Terminal size={17} />
+                远程终端<small>{new URL(server).hostname}</small>
+                <ArrowUpRight size={15} />
+              </a>
+            </>
+          )}
+        </nav>
         {upgrade && (
           <button
             className="upgrade"
@@ -403,11 +414,13 @@ export function Windows() {
             onChange={(e) => select(e.target.value)}
           >
             <option value="">全部 Agent</option>
-            {options.map((a) => (
-              <option key={a.key} value={a.key}>
-                {a.name} ({a.count})
-              </option>
-            ))}
+            {options
+              .filter((a) => a.count)
+              .map((a) => (
+                <option key={a.key} value={a.key}>
+                  {a.name} ({a.count})
+                </option>
+              ))}
           </select>
           <select
             aria-label="项目"
@@ -420,6 +433,23 @@ export function Windows() {
             ))}
           </select>
         </div>
+        <div className="listhead">
+          <strong>{tests ? "测试对话" : "最近对话"}</strong>
+          {threads.some(isTest) && (
+            <button
+              aria-pressed={tests}
+              onClick={() => {
+                showTests(!tests);
+                select("");
+                filter("");
+                search("");
+              }}
+            >
+              <FlaskConical size={14} />
+              {tests ? "返回最近" : "测试记录"}
+            </button>
+          )}
+        </div>
         <section>
           {filtered.map((t) => (
             <button
@@ -429,9 +459,8 @@ export function Windows() {
               onClick={() => run("打开中", () => read(t))}
             >
               <span>
+                <b>{t.title || "未命名对话"}</b>
                 <small>
-                  <i className={t.source} />
-                  {agents[t.source]}
                   <time>
                     {new Date(t.updated * 1000).toLocaleString("zh-CN", {
                       month: "numeric",
@@ -440,16 +469,16 @@ export function Windows() {
                       minute: "2-digit",
                     })}
                   </time>
+                  <i className={t.source} />
+                  {agents[t.source]} · {t.project}
                 </small>
-                <b>{t.title || "未命名对话"}</b>
-                <small>{t.project}</small>
               </span>
             </button>
           ))}
           {!filtered.length && !busy && <p>没有匹配的对话</p>}
         </section>
       </div>
-      <div className="reader">
+      <div className={"reader " + (chat && !chat.id && !busy ? "fresh" : "")}>
         {chat && (
           <>
             <header>
@@ -470,57 +499,17 @@ export function Windows() {
                   {agents[chat.source]} · {chat.project}
                 </small>
               </strong>
-              <button
-                title="刷新对话"
-                disabled={!!busy}
-                onClick={() =>
-                  chat.id ? run("刷新中", () => read(chat)) : create()
-                }
-              >
-                <RefreshCw size={17} />
-              </button>
+              {chat.id && (
+                <button
+                  title="刷新对话"
+                  disabled={!!busy}
+                  onClick={() => run("刷新中", () => read(chat))}
+                >
+                  <RefreshCw size={17} />
+                </button>
+              )}
             </header>
             <section ref={log}>
-              {!chat.id && (
-                <div className="setup">
-                  <h3>选择项目</h3>
-                  <select
-                    aria-label="工作目录"
-                    value={target?.id}
-                    disabled={!!busy}
-                    onChange={(e) => {
-                      setDirectory(e.target.value);
-                      open({
-                        ...chat,
-                        project: directories.find(
-                          (t) => t.id === e.target.value,
-                        )!.project,
-                      });
-                    }}
-                  >
-                    {directories.map((t) => (
-                      <option key={t.id} value={t.id}>
-                        {t.project}
-                      </option>
-                    ))}
-                  </select>
-                  <h3>选择 Agent</h3>
-                  {available.map((k) => (
-                    <button
-                      disabled={!!busy}
-                      key={k}
-                      aria-pressed={chat.source === k}
-                      onClick={() => {
-                        setEngine(k);
-                        open({ ...chat, source: k });
-                      }}
-                    >
-                      <Bot size={17} className={k} />
-                      {agents[k]}
-                    </button>
-                  ))}
-                </div>
-              )}
               {!!chat.before && (
                 <button
                   disabled={!!busy}
@@ -587,6 +576,58 @@ export function Windows() {
               send();
             }}
           >
+            {!chat.id && (
+              <div className="context">
+                <label>
+                  <Folder size={16} />
+                  工作文件夹
+                  <select
+                    aria-label="工作文件夹"
+                    disabled={!!busy}
+                    value={target?.id}
+                    onChange={(e) => {
+                      setDirectory(e.target.value);
+                      open({
+                        ...chat,
+                        project: directories.find(
+                          (t) => t.id === e.target.value,
+                        )!.project,
+                      });
+                    }}
+                  >
+                    {directories.map((t) => (
+                      <option key={t.id} value={t.id}>
+                        {directories.some(
+                          (d) => d.id !== t.id && d.project === t.project,
+                        )
+                          ? t.directory || t.project
+                          : t.project}
+                      </option>
+                    ))}
+                  </select>
+                </label>
+                <label>
+                  <Bot size={16} />
+                  助手
+                  <select
+                    aria-label="助手"
+                    disabled={!!busy}
+                    value={chat.source}
+                    onChange={(e) => {
+                      setEngine(e.target.value);
+                      setModel("");
+                      open({ ...chat, source: e.target.value });
+                    }}
+                  >
+                    {available.map((k) => (
+                      <option key={k} value={k}>
+                        {agents[k]}
+                      </option>
+                    ))}
+                  </select>
+                </label>
+              </div>
+            )}
             {image && (
               <div className="attachment">
                 <img src={image} alt="待发送图片" />
@@ -601,12 +642,24 @@ export function Windows() {
               </div>
             )}
             <textarea
+              ref={composer}
+              onKeyDown={(e) => {
+                if (
+                  e.key === "Enter" &&
+                  !e.shiftKey &&
+                  !e.nativeEvent.isComposing &&
+                  matchMedia("(pointer:fine)").matches
+                ) {
+                  e.preventDefault();
+                  send();
+                }
+              }}
               rows={2}
               maxLength={12000}
               disabled={!!busy}
               value={draft}
               onChange={(e) => write(e.target.value)}
-              placeholder={chat.id ? "继续对话 · 只读模式" : "输入消息…"}
+              placeholder={chat.id ? "继续对话 · 只读模式" : "想问点什么？"}
               onPaste={(e) => {
                 const f = e.clipboardData.files[0];
                 if (f) {
@@ -646,6 +699,7 @@ export function Windows() {
                   <option key={m}>{m}</option>
                 ))}
               </select>
+              <small>只读</small>
               {busy === "正在回复" ? (
                 <button
                   type="button"

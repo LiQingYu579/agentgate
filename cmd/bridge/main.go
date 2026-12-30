@@ -22,6 +22,7 @@ import (
 )
 
 type bridge struct {
+	testThreads                       map[string]bool
 	mu                                sync.Mutex
 	ticket, token, phone, fingerprint string
 	deadline, expiry                  time.Time
@@ -110,7 +111,12 @@ func (b *bridge) api(w http.ResponseWriter, r *http.Request) {
 	if r.URL.Path == "/bridge/list" {
 		list := []params{}
 		for _, e := range entries {
-			list = append(list, e.summary())
+			item := e.summary()
+			item["test"] = b.testThreads[e.ID]
+			if s.Pattern == "" || e.session != "" {
+				item["directory"] = strings.TrimPrefix(e.Cwd, `\\?\`)
+			}
+			list = append(list, item)
 		}
 		json.NewEncoder(w).Encode(list)
 		return
@@ -187,7 +193,10 @@ func main() {
 	if err != nil {
 		log.Fatal(err)
 	}
-	b := &bridge{sources: sources(dir)}
+	b := &bridge{sources: sources(dir), testThreads: map[string]bool{}}
+	for _, id := range strings.Split(os.Getenv("AG_TEST_THREADS"), ",") {
+		b.testThreads[id] = true
+	}
 	if *lan != "" {
 		ip := net.ParseIP(*lan)
 		if ip.To4() == nil || !ip.IsPrivate() {

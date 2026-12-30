@@ -8,13 +8,13 @@
 
 实测 Codex 和 Claude Code 新建对话并返回流式文本，Codex 识别测试图片，375px 浏览器停止后保留草稿且没有重复提交。Go 测试、vet 和 mobile 构建通过。Cursor 独立配置下的新建、Claude 图片和手机真机待验。
 
-41818 页面宽度达到 960px 时显示三栏，720 至 959px 显示列表和正文两栏，更窄时使用单栏。浏览器重新获得焦点时检查前端版本，更新后可手动重新加载。旧版标签首次需用浏览器刷新。已在 375、852 和 1280px 下验证布局与更新提示。
+41818 在 720px 及以上采用列表和正文双栏，窄屏单栏。普通对话在输入区选择工作文件夹、助手和模型。构建时填入 VITE_STUDIO_SERVER（含协议和端口）可在新标签打开协作和终端；启动 bridge 时 AG_TEST_THREADS 接受逗号分隔的测试会话 ID。已用模拟数据在 320、375、720、1024px 验证筛选、草稿和布局，Go 测试及 mobile 构建通过。
 
 在仓库根目录运行 `npm --prefix studio ci`、`npm --prefix studio run mobile`，确认 PATH 中的 codex 支持 app-server，然后运行 `go run ./cmd/bridge -lan 本机局域网IPv4`。省略 -lan 时只在本机提供对话。电脑打开 http://127.0.0.1:41818 ，点击配对手机。同一局域网的手机扫码连接 HTTPS 41809，首次核对弹窗里的 SHA-256 临时证书指纹。证书有效期 24 小时，重启重新生成。二维码一次有效，两分钟过期，手机授权持续八小时或直到撤销、重新配对、关闭标签页或重启服务。
 
 手机可访问当前用户的两套 Codex 和 Claude Code 会话。Codex 只读沙箱和 Claude Code 禁用工具的续聊都会写入原对话历史。避免两端同时发言。Cursor 原生 agent-transcripts、Pi、Copilot CLI 仅尝试读取本地 JSONL，尚缺真机样本。Windows 预览独立于 .42。
 
-桌面三栏、手机单列，支持项目与 Agent 筛选。Codex 从 state_5.sqlite 只读查询，JSONL 逆序分页，每页最多 40 条文本消息，超大记录可能被跳过。实测 Corral 417 条正文顺序匹配，列表约 21 ms、首屏接口约 99 ms。Codex 和 Claude Code 独立测试续聊通过，375px 浏览器扫码链接、重复兑换及撤销验证通过。真机扫码及竞态检测待验。
+支持项目与 Agent 筛选。Codex 从 state_5.sqlite 只读查询，JSONL 逆序分页，每页最多 40 条文本消息，超大记录可能被跳过。实测 Corral 417 条正文顺序匹配，列表约 21 ms、首屏接口约 99 ms。Codex 和 Claude Code 独立测试续聊通过，375px 浏览器扫码链接、重复兑换及撤销验证通过。真机扫码及竞态检测待验。
 
 ## Studio Mobile 独立预览
 
