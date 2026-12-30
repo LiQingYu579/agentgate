@@ -1,3 +1,83 @@
+.phone.create .picks,
+.phone.create form {
+  display: flex;
+  gap: 8px;
+  padding: 12px;
+  flex-wrap: wrap;
+}
+.phone.create .picks select {
+  min-width: 0;
+  flex: 1 1 42%;
+  max-width: 100%;
+  min-height: 44px;
+}
+.phone.create form input,
+.phone.create textarea {
+  flex: 1;
+  min-width: 0;
+  font: inherit;
+  font-size: 16px;
+}
+.phone.create form button,
+.studio.mobile-new .start-box form > button {
+  display: flex;
+  justify-content: center;
+  background: #15734b;
+  color: white;
+  min-height: 44px;
+}
+.phone.create .user {
+  margin: 14px 0 14px auto;
+  background: var(--bg);
+  padding: 8px 12px;
+  border-radius: 8px;
+  width: fit-content;
+  white-space: pre-wrap;
+}
+.phone.create section {
+  overflow-wrap: anywhere;
+}
+.phone.create pre {
+  overflow: auto;
+}
+.phone.create > small,
+.phone.create > p {
+  padding: 0 14px max(env(safe-area-inset-bottom), 12px);
+}
+.studio.mobile-new .team-settings,
+.studio.mobile-new .start-box form {
+  display: grid;
+  gap: 12px;
+}
+.studio.mobile-new .team-settings[hidden],
+.studio.mobile-new small[hidden] {
+  display: none;
+}
+.studio.mobile-new .team-settings label {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+.studio.mobile-new .team-settings select {
+  max-width: 62%;
+  padding: 8px;
+  background: var(--bg);
+  min-height: 44px;
+  font-size: 16px;
+}
+.studio.mobile-new textarea {
+  width: 100%;
+  font: inherit;
+  font-size: 16px;
+}
+.phone.create header > a {
+  background: none;
+  color: inherit;
+}
+.phone.create header > a svg {
+  color: inherit;
+}
 .mobile-new.studio {
   display: block;
   padding: max(12px, env(safe-area-inset-top)) 16px;

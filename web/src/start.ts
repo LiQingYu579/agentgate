@@ -108,6 +108,30 @@ export function startView(guard: Guard, go: (path: string) => void, signal: Abor
     const effort = field('推理强度')
     const reviewer = field('评审方式')
     reviewer.append(new Option('人工评审', 'manual'), new Option('Codex 评审', 'codex'))
+    const reviewModel = field('评审模型')
+    const reviewEffort = field('评审推理强度')
+    const limit = field('自动返工')
+    const advanced = h('div', {class:'team-settings'})
+    if (composeOnly) {
+      reviewer.value = 'codex'
+      if (options.claude_review) reviewer.append(new Option('Claude Code 评审', 'claude'))
+      for (const m of models) reviewModel.append(new Option(m.model, m.model, false, m.isDefault))
+      const syncReview = () => {
+        const m = models.find(item => item.model === reviewModel.value)
+        mount(reviewEffort, ...(m?.efforts ?? []).map(e => new Option(e, e, false, e === m?.defaultReasoningEffort)))
+      }
+      reviewModel.onchange = syncReview
+      syncReview()
+      for (const value of [0,1,2]) limit.append(new Option(value ? '最多 ' + value + ' 轮' : '关闭',String(value)))
+      const settings = h('div', {class:'team-settings'},h('label',{},'评审模型',reviewModel),h('label',{},'评审强度',reviewEffort),h('label',{},'自动返工',limit))
+      const notice = h('small', {hidden:true},'交付说明和代码差异将发送给 Anthropic 评审。')
+      reviewer.onchange = () => {
+        settings.hidden = reviewer.value !== 'codex'
+        notice.hidden = reviewer.value !== 'claude'
+        if (settings.hidden) limit.value = '0'
+      }
+      advanced.append(h('label',{},'主做 · Codex',model),h('label',{},'推理强度',effort),h('label',{},'评审方式',reviewer),settings,notice)
+    }
     for (const item of models) model.append(new Option(item.model, item.model, false, item.isDefault))
     const syncModel = () => {
       const item = models.find(m => m.model === model.value)
@@ -120,6 +144,7 @@ export function startView(guard: Guard, go: (path: string) => void, signal: Abor
     const selected = () => projects?.find(p => p.id === project.value)
     const status = h('div', { role: 'status' })
     const send = h('button', { type: 'submit', title: '创建独立任务并派工', 'aria-label': '创建独立任务并派工' }, icon(ArrowUp))
+    if (composeOnly) send.append('启动协作')
     let draft: Draft
     const syncDraft = () => {
       const name = project.value || options.project
@@ -155,7 +180,7 @@ export function startView(guard: Guard, go: (path: string) => void, signal: Abor
     syncProject()
     const form = h('form', {}, h('div', { class: 'context-bar' }, icon(Folder), projects ? project : options.project,
       projects ? icon(GitBranch) : null, projects ? target : null),
-      h('div', { class: 'prompt' }, note, h('footer', {}, model, effort, reviewer, send)), status)
+      ...(composeOnly ? [advanced,note,send] : [h('div', { class: 'prompt' }, note, h('footer', {}, model, effort, reviewer, send))]), status)
     mount(composer, form)
     form.onsubmit = async event => {
       event.preventDefault()
@@ -166,7 +191,9 @@ export function startView(guard: Guard, go: (path: string) => void, signal: Abor
         title: Array.from(text.replace(/\s+/g, ' ')).slice(0, 80).join(''),
         model: model.value, effort: effort.value, source: 0,
         ...(branch ? { project_id: project.value, target: branch.name, base: branch.head } : {}),
-        ...(reviewer.value === 'manual' ? { review_agent: 'manual' as const } : {}),
+        ...(reviewer.value === 'manual' ? { review_agent: 'manual' as const }
+          : reviewer.value === 'claude' ? {review_agent:'claude' as const}
+          : composeOnly ? {review_agent:'codex' as const,review_model:reviewModel.value,review_effort:reviewEffort.value,rework_limit:Number(limit.value)} : {}),
       }
       const request = JSON.stringify([data, text])
       if (draft.signature !== request || !draft.key) {
@@ -174,7 +201,7 @@ export function startView(guard: Guard, go: (path: string) => void, signal: Abor
         draft.signature = request
       }
       draft.pending = true
-      const controls = [project, target, model, effort, reviewer, note, send]
+      const controls = [project, target, model, effort, reviewer, reviewModel,reviewEffort,limit,note,send]
       controls.forEach(control => { control.disabled = true })
       status.textContent = '正在创建独立工作目录…'
       let id = 0

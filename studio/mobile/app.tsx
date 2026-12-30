@@ -26,6 +26,7 @@ import { terminalView } from "../../web/src/terminal";
 import { chatView, clearChats, watchChats } from "../../web/src/chat";
 import "../../web/src/style.css";
 import "./mobile.css";
+import { Create, clearDialogs, RecentDialogs } from "./create";
 
 const tabs = [
   ["对话", MessageSquare],
@@ -46,14 +47,16 @@ function App() {
   const [tick, refresh] = useState(0);
   const list = useRef<HTMLDivElement>(null);
   const chat = useRef<HTMLDivElement>(null);
-  const screen = /^#\/(new$|tasks\/\d+($|\?from=chat$|\/chat$)|term\/)/.test(
-    hash,
-  )
-    ? hash
-    : "";
+  const screen =
+    /^#\/(new(?:\/(ask|team|terminal))?$|ask\/\d+$|tasks\/\d+($|\?from=chat$|\/chat$)|term\/)/.test(
+      hash,
+    )
+      ? hash
+      : "";
   const top = useRef(0);
   function reset() {
     clearChats();
+    clearDialogs();
     clearStartDrafts();
     setTasks([]);
     setWaiting([]);
@@ -85,6 +88,11 @@ function App() {
     if (!user) return;
     const controller = new AbortController();
     const signal = controller.signal;
+    if (
+      (screen.startsWith("#/new") || screen.startsWith("#/ask/")) &&
+      screen !== "#/new/team"
+    )
+      return;
     if (screen && chat.current) {
       const container = chat.current;
       const task = screen.match(/^#\/tasks\/(\d+)/);
@@ -95,7 +103,7 @@ function App() {
         location.hash = path;
       };
       let dispose: (() => void) | undefined;
-      if (screen === "#/new") {
+      if (screen === "#/new/team") {
         container.replaceChildren(startView(guard, go, signal, true));
       } else if (task && screen.endsWith("/chat")) {
         const view = chatView(Number(task[1]), guard);
@@ -120,9 +128,11 @@ function App() {
           role = params.get("role");
         const from = params.get("from");
         const back =
-          !id || from === "attention"
-            ? "#/tasks"
-            : "#/tasks/" + id + (from === "chat" ? "/chat" : "");
+          from === "terminal"
+            ? "#/new/terminal"
+            : !id || from === "attention"
+              ? "#/tasks"
+              : "#/tasks/" + id + (from === "chat" ? "/chat" : "");
         if (
           (id !== null || role !== null) &&
           (!id || !/^\d+$/.test(id) || (role !== "lead" && role !== "reviewer"))
@@ -231,15 +241,22 @@ function App() {
         )}
       </main>
     );
+  if (
+    (screen.startsWith("#/new") || screen.startsWith("#/ask/")) &&
+    screen !== "#/new/team"
+  )
+    return <Create key={screen} route={screen} guard={guard} />;
   if (screen)
     return (
       <main
-        className={screen === "#/new" ? "studio mobile-new" : "mobile-view"}
+        className={
+          screen === "#/new/team" ? "studio mobile-new" : "mobile-view"
+        }
       >
-        {screen === "#/new" && (
+        {screen === "#/new/team" && (
           <header>
-            <a href="#/tasks">← 返回</a>
-            <strong>新建对话</strong>
+            <a href="#/new">← 返回</a>
+            <strong>多 Agent 协作</strong>
           </header>
         )}
         <div ref={chat} />
@@ -313,7 +330,7 @@ function App() {
             </button>
           </div>
         </details>
-        <a href="#/new" title="新建对话">
+        <a href="#/new" title="新建">
           <Plus />
         </a>
       </header>
@@ -333,6 +350,7 @@ function App() {
           />
         </label>
         {error && <p role="alert">{error}</p>}
+        {tab === 0 && <RecentDialogs query={query} />}
         {tab === 1 &&
           waiting.map((a) => (
             <a

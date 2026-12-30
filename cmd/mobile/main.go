@@ -2,16 +2,30 @@
 package main
 
 import (
+	"crypto/sha256"
+	"encoding/json"
 	"flag"
+	"fmt"
+	"github.com/LiQingYu579/agentgate/internal/studiochat"
 	"log"
 	"net/http"
 	"net/http/httputil"
 	"net/url"
+	"path/filepath"
+	"strconv"
 	"time"
 )
 
 func main() {
 	addr := flag.String("listen", "127.0.0.1:8081", "preview address")
+	projects := map[string]string{}
+	flag.Func("project", "allowed local project directory", func(path string) error {
+		dir, err := filepath.Abs(path)
+		if err == nil {
+			projects[fmt.Sprintf("%x", sha256.Sum256([]byte(dir)))] = dir
+		}
+		return err
+	})
 	flag.Parse()
 	gateway, _ := url.Parse("http://127.0.0.1:8080")
 	proxy := &httputil.ReverseProxy{Rewrite: func(r *httputil.ProxyRequest) {
@@ -19,6 +33,55 @@ func main() {
 		r.Out.Host = r.In.Host
 	}}
 	mux := http.NewServeMux()
+	mux.Handle("GET /api/hosts/{id}/sessions", proxy)
+	mux.HandleFunc("POST /api/hosts/{id}/ask", func(w http.ResponseWriter, r *http.Request) {
+		host, err := strconv.ParseInt(r.PathValue("id"), 10, 64)
+		if err != nil || host < 1 {
+			http.Error(w, "主机无效", 400)
+			return
+		}
+		req, err := http.NewRequestWithContext(r.Context(), "GET", fmt.Sprintf("%s/api/hosts/%d/lead-options", gateway, host), nil)
+		if err != nil {
+			http.Error(w, "网关配置无效", 500)
+			return
+		}
+		req.Header.Set("Cookie", r.Header.Get("Cookie"))
+		client := http.Client{Timeout: 25 * time.Second}
+		resp, err := client.Do(req)
+		if err != nil {
+			http.Error(w, "网关不可用", 502)
+			return
+		}
+		defer resp.Body.Close()
+		if resp.StatusCode != 200 {
+			http.Error(w, "请重新登录或检查主机授权", resp.StatusCode)
+			return
+		}
+		var options struct {
+			Projects []struct{ ID string }
+			Models   []struct{ Model string }
+		}
+		if json.NewDecoder(resp.Body).Decode(&options) != nil {
+			http.Error(w, "项目读取失败", 502)
+			return
+		}
+		var dir, model string
+		for _, p := range options.Projects {
+			if p.ID == r.URL.Query().Get("project") {
+				dir = projects[p.ID]
+			}
+		}
+		for _, m := range options.Models {
+			if m.Model == r.URL.Query().Get("model") {
+				model = m.Model
+			}
+		}
+		if dir == "" || model == "" {
+			http.Error(w, "项目或模型不可用", 403)
+			return
+		}
+		studiochat.Answer(w, r, dir, model, nil)
+	})
 	for _, route := range []string{
 		"GET /api/status", "POST /api/login", "POST /api/logout", "GET /api/attention",
 		"GET /api/hosts", "GET /api/hosts/{id}/lead-options", "POST /api/hosts/{id}/launch",
