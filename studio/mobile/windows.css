@@ -396,3 +396,54 @@
   width: 100%;
   margin: 4px 0;
 }
+.win .snippet {
+  position: relative;
+  background: var(--bg);
+  border-radius: 8px;
+}
+.win .snippet summary {
+  cursor: pointer;
+  padding: 8px 44px 8px 12px;
+  color: var(--muted);
+}
+.win .snippet pre {
+  margin: 0;
+}
+.win .snippet .copy {
+  position: absolute;
+  right: 0;
+  top: 0;
+}
+.win .copy {
+  min-width: 36px;
+  min-height: 34px;
+  color: var(--muted);
+  font-size: 12px;
+}
+.win article > p:last-of-type {
+  margin-bottom: 3px;
+}
+.win .question .copy {
+  margin-left: auto;
+}
+.win .latest {
+  align-self: center;
+  flex-shrink: 0;
+  background: var(--bg);
+}
+.win dialog.photos {
+  max-width: 95vw;
+  max-height: 90dvh;
+  overflow: auto;
+}
+.win dialog.photos img {
+  display: block;
+  max-width: 100%;
+  margin: 6px auto;
+}
+.win dialog.photos button {
+  margin-left: auto;
+  position: sticky;
+  top: 0;
+  background: var(--card);
+}

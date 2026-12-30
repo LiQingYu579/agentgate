@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bufio"
 	"bytes"
 	"context"
 	"crypto/sha256"
@@ -174,7 +175,7 @@ func parseLine(line []byte, codex bool) (string, bool, string) {
 
 // Offsets refer to line boundaries. Skip oversized tool records instead of
 // allocating the entire transcript, even when a single record spans many MB.
-func (e entry) page(s source, before int64) (params, error) {
+func (e entry) openLog(s source) (*os.File, error) {
 	root := s.Root
 	if s.Pattern == "" {
 		root = filepath.Join(root, "sessions")
@@ -183,12 +184,70 @@ func (e entry) page(s source, before int64) (params, error) {
 	if err != nil || !filepath.IsLocal(path) {
 		return nil, errors.New("invalid path")
 	}
-	dir, err := os.OpenRoot(root)
-	if err != nil {
-		return nil, err
+	return os.OpenInRoot(root, path)
+}
+
+func (e entry) images(s source, offset int64) []string {
+	f, err := e.openLog(s)
+	if err != nil || offset < 0 {
+		if f != nil {
+			f.Close()
+		}
+		return nil
 	}
-	defer dir.Close()
-	f, err := dir.Open(path)
+	defer f.Close()
+	if _, err = f.Seek(offset, 0); err != nil {
+		return nil
+	}
+	scan := bufio.NewScanner(f)
+	scan.Buffer(nil, 9<<20)
+	if !scan.Scan() {
+		return nil
+	}
+	var item struct {
+		Payload struct{ Item record }
+		Message record
+	}
+	if json.Unmarshal(scan.Bytes(), &item) != nil {
+		return nil
+	}
+	r := item.Message
+	if s.Pattern == "" {
+		r = item.Payload.Item
+	}
+	if _, user := r.message(); !user {
+		return nil
+	}
+	var blocks []struct {
+		Type, URL, ImageURL string
+		Source              struct {
+			Mime string `json:"media_type"`
+			Data string
+		}
+	}
+	if json.Unmarshal(r.Content, &blocks) != nil {
+		return nil
+	}
+	var images []string
+	for _, block := range blocks {
+		if !strings.EqualFold(block.Type, "image") {
+			continue
+		}
+		url := block.URL
+		if url == "" {
+			url = block.ImageURL
+		}
+		if url == "" {
+			url = "data:" + block.Source.Mime + ";base64," + block.Source.Data
+		}
+		if validImage(url) {
+			images = append(images, url)
+		}
+	}
+	return images
+}
+func (e entry) page(s source, before int64) (params, error) {
+	f, err := e.openLog(s)
 	if err != nil {
 		return nil, err
 	}
@@ -242,8 +301,13 @@ pages:
 				if revision == "" {
 					revision = state
 				}
-				if text != "" {
-					messages = append(messages, params{"text": text, "user": user})
+				hasImage := user && (bytes.Contains(line, []byte("data:image/")) || bytes.Contains(line, []byte(`"media_type":"image/`)))
+				if text != "" || hasImage {
+					m := params{"text": text, "user": user}
+					if hasImage {
+						m["offset"] = start + int64(i+1)
+					}
+					messages = append(messages, m)
 				}
 			}
 			suffix = nil

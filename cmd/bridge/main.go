@@ -22,12 +22,15 @@ import (
 )
 
 type bridge struct {
-	testThreads                       map[string]bool
-	mu                                sync.Mutex
-	ticket, token, phone, fingerprint string
-	deadline, expiry                  time.Time
-	active                            sync.Map
-	sources                           map[string]source
+	file                       string
+	state                      settings
+	tasks                      map[string]*task
+	testThreads                map[string]bool
+	mu                         sync.Mutex
+	ticket, phone, fingerprint string
+	deadline                   time.Time
+	active                     sync.Map
+	sources                    map[string]source
 }
 
 func (b *bridge) auth(w http.ResponseWriter, r *http.Request) bool {
@@ -45,20 +48,34 @@ func (b *bridge) auth(w http.ResponseWriter, r *http.Request) bool {
 	case "/bridge/connect":
 		if !local && time.Now().Before(b.deadline) && r.Header.Get("Authorization") == "Bearer "+b.ticket {
 			b.deadline = time.Time{}
-			b.token = rand.Text()
-			b.expiry = time.Now().Add(8 * time.Hour)
-			json.NewEncoder(w).Encode(params{"token": b.token})
+			token := rand.Text()
+			next := b.state
+			next.Device = deviceHash(token)
+			next.Expires = time.Now().Add(30 * 24 * time.Hour)
+			if b.save(next) != nil {
+				http.Error(w, "配对保存失败", 500)
+				return false
+			}
+			http.SetCookie(w, &http.Cookie{Name: "__Host-AgentGate", Value: token, Path: "/", Secure: true, HttpOnly: true, SameSite: http.SameSiteStrictMode, MaxAge: 30 * 86400})
+			fmt.Fprint(w, "{}")
 			return false
 		}
 	case "/bridge/revoke":
 		if local {
 			b.deadline = time.Time{}
-			b.expiry = time.Time{}
+			next := b.state
+			next.Device = ""
+			next.Expires = time.Time{}
+			if b.save(next) != nil {
+				http.Error(w, "撤销失败", 500)
+				return false
+			}
 			fmt.Fprint(w, "{}")
 			return false
 		}
 	default:
-		if local || (time.Now().Before(b.expiry) && r.Header.Get("Authorization") == "Bearer "+b.token) {
+		cookie, err := r.Cookie("__Host-AgentGate")
+		if local || err == nil && time.Now().Before(b.state.Expires) && deviceHash(cookie.Value) == b.state.Device {
 			return true
 		}
 	}
@@ -85,6 +102,10 @@ func (b *bridge) api(w http.ResponseWriter, r *http.Request) {
 		json.NewEncoder(w).Encode(labels)
 		return
 	}
+	if r.URL.Path == "/bridge/sync" {
+		b.syncState(w, r)
+		return
+	}
 	var q prompt
 	if json.NewDecoder(http.MaxBytesReader(w, r.Body, 6<<20)).Decode(&q) != nil || b.sources[q.Source].Root == "" {
 		http.Error(w, "来源不可用", 400)
@@ -96,7 +117,7 @@ func (b *bridge) api(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	origin := s
-	if q.ProjectSource != "" && r.URL.Path == "/bridge/stream" {
+	if q.ProjectSource != "" && (r.URL.Path == "/bridge/stream" || r.URL.Path == "/bridge/start") {
 		origin = b.sources[q.ProjectSource]
 		if origin.Root == "" || origin.Pattern != "" && q.ProjectSource != "claude" {
 			http.Error(w, "项目来源无效", 400)
@@ -132,6 +153,10 @@ func (b *bridge) api(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "找不到对话", 404)
 		return
 	}
+	if r.URL.Path == "/bridge/images" {
+		json.NewEncoder(w).Encode(selected.images(s, q.Before))
+		return
+	}
 	if r.URL.Path == "/bridge/read" {
 		v, err := selected.page(s, q.Before)
 		if err != nil {
@@ -141,12 +166,12 @@ func (b *bridge) api(w http.ResponseWriter, r *http.Request) {
 		json.NewEncoder(w).Encode(v)
 		return
 	}
-	if r.URL.Path != "/bridge/ask" && r.URL.Path != "/bridge/stream" || s.Pattern != "" && q.Source != "claude" {
+	if r.URL.Path != "/bridge/start" && r.URL.Path != "/bridge/ask" && r.URL.Path != "/bridge/stream" || s.Pattern != "" && q.Source != "claude" {
 		http.Error(w, "仅浏览", 403)
 		return
 	}
 	// For new conversations q.ID identifies a folder selection, not the new thread.
-	if q.ProjectSource == "" {
+	if q.ProjectSource == "" && r.URL.Path != "/bridge/start" {
 		key := q.Source + ":" + q.ID
 		if _, busy := b.active.LoadOrStore(key, true); busy {
 			http.Error(w, "正在回复", 409)
@@ -154,7 +179,7 @@ func (b *bridge) api(w http.ResponseWriter, r *http.Request) {
 		}
 		defer b.active.Delete(key)
 	}
-	s.send(w, r, selected, q)
+	s.send(w, r, selected, q, b)
 }
 
 func (b *bridge) serve(addr string, config *tls.Config) error {
@@ -198,6 +223,9 @@ func main() {
 		log.Fatal(err)
 	}
 	b := &bridge{sources: sources(dir), testThreads: map[string]bool{}}
+	if err = b.loadState(); err != nil {
+		log.Fatal(err)
+	}
 	for _, id := range strings.Split(os.Getenv("AG_TEST_THREADS"), ",") {
 		b.testThreads[id] = true
 	}
@@ -210,15 +238,20 @@ func main() {
 		if err != nil {
 			log.Fatal(err)
 		}
-		cert := &x509.Certificate{SerialNumber: big.NewInt(time.Now().UnixNano()), NotBefore: time.Now().Add(-time.Minute), NotAfter: time.Now().Add(24 * time.Hour), IPAddresses: []net.IP{ip}, KeyUsage: x509.KeyUsageDigitalSignature, ExtKeyUsage: []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth}}
+		cert := &x509.Certificate{SerialNumber: big.NewInt(time.Now().UnixNano()), NotBefore: time.Now().Add(-time.Minute), NotAfter: time.Now().Add(90 * 24 * time.Hour), IPAddresses: []net.IP{ip}, KeyUsage: x509.KeyUsageDigitalSignature, ExtKeyUsage: []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth}}
 		der, err := x509.CreateCertificate(rand.Reader, cert, cert, key.Public(), key)
 		if err != nil {
 			log.Fatal(err)
 		}
 		addr := *lan + ":41809"
 		b.phone = "https://" + addr
+		identity, err := b.certificate(ip, key, der)
+		if err != nil {
+			log.Fatal(err)
+		}
+		der = identity.Certificate[0]
 		b.fingerprint = fmt.Sprintf("%X", sha256.Sum256(der))
-		config := &tls.Config{MinVersion: tls.VersionTLS13, Certificates: []tls.Certificate{{Certificate: [][]byte{der}, PrivateKey: key}}}
+		config := &tls.Config{MinVersion: tls.VersionTLS13, Certificates: []tls.Certificate{identity}}
 		go func() { log.Fatal(b.serve(addr, config)) }()
 	}
 	log.Print("http://127.0.0.1:41818")

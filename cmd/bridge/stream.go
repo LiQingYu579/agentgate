@@ -14,6 +14,7 @@ import (
 type prompt struct {
 	Source, ProjectSource, ID, Revision, Model, Text, Image string
 	Before                                                  int64
+	Job                                                     string
 }
 
 func (s source) models(w http.ResponseWriter, r *http.Request) {
@@ -51,7 +52,7 @@ func validImage(image string) bool {
 	return err == nil && len(buf) <= 4<<20 && (typ == "image/jpeg" || typ == "image/png") && header == "data:"+typ+";base64"
 }
 
-func (s source) send(w http.ResponseWriter, r *http.Request, e entry, q prompt) {
+func (s source) send(w http.ResponseWriter, r *http.Request, e entry, q prompt, b *bridge) {
 	if !validImage(q.Image) || len(q.Text) > 65536 || q.Model != "" && !modelName.MatchString(q.Model) {
 		http.Error(w, "请检查图片、模型或消息长度", 400)
 		return
@@ -76,6 +77,10 @@ func (s source) send(w http.ResponseWriter, r *http.Request, e entry, q prompt) 
 			return
 		}
 	}
+	if r.URL.Path == "/bridge/start" {
+		b.start(w, s.generate, e, q)
+		return
+	}
 	stream := r.URL.Path == "/bridge/stream"
 	enc := json.NewEncoder(w)
 	flush := http.NewResponseController(w)
@@ -91,6 +96,23 @@ func (s source) send(w http.ResponseWriter, r *http.Request, e entry, q prompt) 
 	}
 	ctx, cancel := context.WithTimeout(r.Context(), 3*time.Minute)
 	defer cancel()
+	page := s.generate(ctx, e, q, emit)
+	if page != nil {
+		if stream {
+			enc.Encode(params{"conversation": page})
+		} else {
+			enc.Encode(page)
+		}
+		return
+	}
+	msg := "未确认回复，请刷新列表后查看"
+	if stream {
+		enc.Encode(params{"error": msg})
+	} else {
+		http.Error(w, msg, 502)
+	}
+}
+func (s source) generate(ctx context.Context, e entry, q prompt, emit func(string)) params {
 	var err error
 	if s.Label == "Claude Code" {
 		err = e.askClaude(ctx, q, emit)
@@ -116,21 +138,11 @@ func (s source) send(w http.ResponseWriter, r *http.Request, e entry, q prompt) 
 			if e.path != "" {
 				page, readErr := e.page(s, 0)
 				if readErr == nil && page["revision"] != nil && page["revision"] != q.Revision {
-					if stream {
-						enc.Encode(params{"conversation": page})
-					} else {
-						enc.Encode(page)
-					}
-					return
+					return page
 				}
 			}
 			time.Sleep(150 * time.Millisecond)
 		}
 	}
-	msg := "未确认回复，请刷新列表后查看"
-	if stream {
-		enc.Encode(params{"error": msg})
-	} else {
-		http.Error(w, msg, 502)
-	}
+	return nil
 }

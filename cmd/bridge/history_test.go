@@ -34,3 +34,26 @@ func TestHistoryBoundary(t *testing.T) {
 		t.Fatal("expected end of history")
 	}
 }
+func TestHistoryImage(t *testing.T) {
+	root := t.TempDir()
+	path := filepath.Join(root, "photo.jsonl")
+	const image = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jRZkAAAAASUVORK5CYII="
+	data := "{}\n" + `{"message":{"role":"user","content":[{"type":"image","url":"` + image + `"}]}}`
+	if err := os.WriteFile(path, []byte(data), 0600); err != nil {
+		t.Fatal(err)
+	}
+	e := entry{path: path}
+	s := source{Root: root, Pattern: "*.jsonl"}
+	page, err := e.page(s, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	messages := page["messages"].([]params)
+	if len(messages) != 1 {
+		t.Fatal("expected attachment")
+	}
+	pictures := e.images(s, messages[0]["offset"].(int64))
+	if len(pictures) != 1 || pictures[0] != image {
+		t.Fatal("attachment mismatch")
+	}
+}

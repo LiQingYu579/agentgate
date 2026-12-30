@@ -27,13 +27,13 @@ import {
   Unplug,
 } from "lucide-react";
 import { QRCodeSVG } from "qrcode.react";
-import ReactMarkdown from "react-markdown";
-import remarkGfm from "remark-gfm";
+import { CopyAction, Photos, Markdown } from "./reading";
+import { ArrowDown } from "lucide-react";
 import "./windows.css";
 
 type Job = {
   chat: Conversation;
-  abort: AbortController;
+  job: string;
   answer: string;
   text: string;
   image: string;
@@ -62,7 +62,7 @@ type Thread = {
 type Conversation = Thread & {
   before: number;
   revision?: string;
-  messages: { text: string; user?: boolean }[];
+  messages: { text: string; offset?: number; user?: boolean }[];
 };
 type Pair = { url: string; fingerprint: string };
 const server = (
@@ -74,11 +74,7 @@ function isTest(t: Thread) {
 const local = location.protocol === "http:";
 const ticket = new URLSearchParams(location.hash.slice(1)).get("pair");
 if (ticket) history.replaceState(null, "", "/");
-async function request(
-  path: string,
-  data: object = {},
-  key = sessionStorage.getItem("bridge"),
-) {
+async function request(path: string, data: object = {}, key = "") {
   const response = await fetch("/bridge/" + path, {
     method: "POST",
     headers: { "X-Agentgate": "1", Authorization: "Bearer " + (key || "") },
@@ -126,12 +122,17 @@ export function Windows() {
   function title(t: Thread) {
     return prefs[keyOf(t)]?.name || t.title || "未命名对话";
   }
-  function updatePreference(t: Thread, changes: Preference) {
-    const key = keyOf(t);
-    const next = { ...preferences(), [key]: { ...prefs[key], ...changes } };
-    localStorage.setItem("threadPreferences", JSON.stringify(next));
-    setPrefs(next);
-    manager.current?.close();
+  async function updatePreference(t: Thread, changes: Preference) {
+    try {
+      const result = await request("sync", {
+        key: keyOf(t),
+        change: { ...prefs[keyOf(t)], ...changes },
+      });
+      setPrefs(result.prefs);
+      manager.current?.close();
+    } catch {
+      fail("设置保存失败");
+    }
   }
   const active = chat ? jobs[keyOf(chat)] : undefined;
 
@@ -254,12 +255,13 @@ export function Windows() {
   }
   async function send() {
     if (!chat || (!draft.trim() && !image) || locked) return;
-    const abort = new AbortController();
+    const job = crypto.randomUUID();
+    submitted.current.add(job);
     const pending = chat.id
       ? chat
       : {
           ...chat,
-          id: "pending-" + crypto.randomUUID(),
+          id: "pending-" + job,
           title: draft.trim().slice(0, 80) || "图片对话",
           updated: Date.now() / 1000,
         };
@@ -284,99 +286,30 @@ export function Windows() {
     savedImages.current.delete(chat.id ? key : "");
     setJobs((old) => ({
       ...old,
-      [key]: { chat: pending, abort, answer: "", text: draft, image, model },
+      [key]: { chat: pending, job, answer: "", text: draft, image, model },
     }));
     notify((old) => ({ ...old, [key]: "" }));
     follow();
     try {
       const source = chat.source;
-      const response = await fetch("/bridge/stream", {
-        method: "POST",
-        headers: {
-          "X-Agentgate": "1",
-          Authorization: "Bearer " + (sessionStorage.getItem("bridge") || ""),
-        },
-        signal: abort.signal,
-        body: JSON.stringify({
-          source,
-          model,
-          image,
-          text: draft,
-          id: chat.id || target.id,
-          projectSource: chat.id ? "" : target.source,
-          revision: chat.revision,
-        }),
+      await request("start", {
+        source,
+        job,
+        model,
+        image,
+        text: draft,
+        id: chat.id || target.id,
+        projectSource: chat.id ? "" : target.source,
+        revision: chat.revision,
       });
-      if (!response.ok || !response.body) throw Error(await response.text());
-      const reader = response.body
-        .pipeThrough(new TextDecoderStream())
-        .getReader();
-      let buffer = "";
-      while (true) {
-        const { value, done } = await reader.read();
-        if (done) throw Error("连接中断，请刷新查看记录");
-        buffer += value;
-        const lines = buffer.split("\n");
-        buffer = lines.pop()!;
-        for (const line of lines) {
-          const event = JSON.parse(line);
-          if (event.error) throw Error(event.error);
-          if (event.delta) {
-            setJobs((old) => ({
-              ...old,
-              [key]: { ...old[key], answer: old[key].answer + event.delta },
-            }));
-            const pane = log.current;
-            if (
-              pane &&
-              pane.scrollHeight - pane.scrollTop - pane.clientHeight < 100
-            )
-              follow();
-          }
-          if (event.conversation) {
-            const result = {
-              ...event.conversation,
-              source,
-              directory: chat.id ? chat.directory : target.directory,
-              test: chat.test,
-            };
-            localStorage.setItem("preferredAgent", source);
-            if (visible()) {
-              open(result);
-              write("");
-              setImage("");
-              requestAnimationFrame(() => {
-                if (current.current === result) end.current?.scrollIntoView();
-              });
-            } else notify((old) => ({ ...old, [keyOf(result)]: "新回复" }));
-            setThreads((prev) => [
-              result,
-              ...prev.filter((t) => keyOf(t) !== keyOf(result)),
-            ]);
-            return;
-          }
-        }
-      }
-    } catch (err) {
-      const error = abort.signal.aborted
-        ? "已停止"
-        : err instanceof Error
-          ? err.message
-          : "发送失败";
+      localStorage.setItem("preferredAgent", source);
+      if (!seen.current.has(job)) accepted.current.add(job);
+      sync();
+    } catch (e) {
       if (visible()) {
         open(chat);
-        fail(error);
-        if (!chat.id) setDirectory(target.id);
-      } else {
-        const draftKey = chat.id ? key : "";
-        if (!drafts.current.has(draftKey)) {
-          drafts.current.set(draftKey, draft);
-          savedImages.current.set(draftKey, image);
-        }
-        if (chat.id) notify((old) => ({ ...old, [key]: error }));
-        else fail("新对话" + error + "，请检查新建草稿");
+        fail(e instanceof Error ? e.message : "发送失败");
       }
-    } finally {
       setJobs((old) => {
         const next = { ...old };
         delete next[key];
@@ -384,6 +317,150 @@ export function Windows() {
       });
     }
   }
+  type Task = {
+    ID: string;
+    Source: string;
+    Thread: string;
+    Project: string;
+    Text: string;
+    Answer: string;
+    Result: string;
+    Status: string;
+    Started: number;
+  };
+  const submitted = useRef(new Set<string>());
+  const seen = useRef(new Set<string>());
+  const accepted = useRef(new Set<string>());
+  const syncing = useRef(false);
+  const [offline, disconnect] = useState("");
+  const [away, setAway] = useState(false);
+  const [ready, markReady] = useState(false);
+  async function sync() {
+    if (syncing.current) return;
+    syncing.current = true;
+    try {
+      const data: { tasks: Task[]; prefs: Record<string, Preference> } =
+        await request("sync");
+      disconnect("");
+      setPrefs(data.prefs || {});
+      const known = new Set(data.tasks.map((t) => t.ID));
+      for (const task of data.tasks) {
+        const id = task.Thread || "pending-" + task.ID;
+        const key = task.Source + ":" + id;
+        const visible = () => current.current && keyOf(current.current) === key;
+        const pane = log.current;
+        const follow =
+          !pane || pane.scrollHeight - pane.scrollTop - pane.clientHeight < 100;
+        if (task.Status === "running") {
+          accepted.current.add(task.ID);
+          const pending: Conversation = {
+            id,
+            source: task.Source,
+            title: task.Text.slice(0, 80),
+            project: task.Project,
+            updated: task.Started,
+            messages: [],
+            before: 0,
+          };
+          const existing = visible() ? current.current! : pending;
+          setJobs((old) => ({
+            ...old,
+            [key]: {
+              chat: old[key]?.chat || existing,
+              job: task.ID,
+              answer: task.Answer,
+              text: task.Text,
+              image: old[key]?.image || "",
+              model: "",
+            },
+          }));
+          if (follow && visible())
+            requestAnimationFrame(() => {
+              if (visible()) end.current?.scrollIntoView();
+            });
+          continue;
+        }
+        if (seen.current.has(task.ID)) continue;
+        if (task.Result) {
+          const source = task.Source;
+          const result = {
+            ...(await request("read", { source, id: task.Result })),
+            source,
+          };
+          setThreads((prev) => [
+            result,
+            ...prev.filter((t) => keyOf(t) !== keyOf(result)),
+          ]);
+          if (visible()) {
+            open(result);
+            if (submitted.current.has(task.ID)) {
+              write("");
+              setImage("");
+            }
+            if (follow)
+              requestAnimationFrame(() => {
+                if (current.current === result) end.current?.scrollIntoView();
+              });
+          } else notify((old) => ({ ...old, [keyOf(result)]: "新回复" }));
+        } else {
+          const message =
+            task.Status === "stopped"
+              ? "已停止"
+              : task.Status === "timeout"
+                ? "任务超时"
+                : "生成失败，请检查对话";
+          if (visible()) {
+            fail(message);
+            if (!task.Thread) open(undefined);
+          } else if (task.Thread) notify((old) => ({ ...old, [key]: message }));
+        }
+        seen.current.add(task.ID);
+        accepted.current.delete(task.ID);
+        submitted.current.delete(task.ID);
+        setJobs((old) => {
+          if (old[key]?.job !== task.ID) return old;
+          const next = { ...old };
+          delete next[key];
+          return next;
+        });
+      }
+      for (const id of accepted.current)
+        if (!known.has(id)) {
+          accepted.current.delete(id);
+          setJobs((old) =>
+            Object.fromEntries(
+              Object.entries(old).filter(([, j]) => j.job !== id),
+            ),
+          );
+          fail("任务已不在服务中，请刷新查看历史");
+        }
+    } catch (e) {
+      disconnect(
+        e instanceof Error && e.message.includes("配对")
+          ? "请重新配对"
+          : "连接中断，正在重连…",
+      );
+    } finally {
+      syncing.current = false;
+    }
+  }
+  const running = Object.keys(jobs).length;
+  useEffect(() => {
+    if (!ready) return;
+    const check = () => {
+      if (!document.hidden) sync();
+    };
+    check();
+    window.addEventListener("online", check);
+    document.addEventListener("visibilitychange", check);
+    const timer = setInterval(check, running ? 550 : 3500);
+    return () => {
+      clearInterval(timer);
+      window.removeEventListener("online", check);
+      document.removeEventListener("visibilitychange", check);
+    };
+  }, [ready, running]);
+
   async function load() {
     const names: Record<string, string> = await request("sources");
     setAgents(names);
@@ -413,10 +490,15 @@ export function Windows() {
     document.title = "AgentGate · 对话";
     run("正在连接", async () => {
       if (!local && ticket) {
-        const result = await request("connect", {}, ticket);
-        sessionStorage.setItem("bridge", result.token);
+        await request("connect", {}, ticket);
       }
+      const initial = await request("sync", { import: preferences() });
+      setPrefs(initial.prefs || {});
+      localStorage.removeItem("threadPreferences");
+      for (const task of initial.tasks)
+        if (task.Status !== "running") seen.current.add(task.ID);
       await load();
+      markReady(true);
     });
   }, []);
   async function read(t: Thread) {
@@ -426,7 +508,10 @@ export function Windows() {
     const result =
       job?.chat || (await request("read", { id: t.id, source: t.source }));
     notify((old) => ({ ...old, [key]: "" }));
-    write(job?.text || drafts.current.get(key) || "");
+    write(
+      drafts.current.get(key) ||
+        (job && submitted.current.has(job.job) ? job.text : ""),
+    );
     setImage(job?.image || savedImages.current.get(key) || "");
     setModel(job?.model || "");
     setEngine("");
@@ -674,7 +759,13 @@ export function Windows() {
                 </button>
               )}
             </header>
-            <section ref={log}>
+            <section
+              ref={log}
+              onScroll={(e) => {
+                const p = e.currentTarget;
+                setAway(p.scrollHeight - p.scrollTop - p.clientHeight > 240);
+              }}
+            >
               {!active && !!chat.before && (
                 <button
                   disabled={!!busy}
@@ -706,34 +797,50 @@ export function Windows() {
                 m.user ? (
                   <div className="question" key={i}>
                     {m.text}
+                    {m.offset != null && (
+                      <Photos
+                        load={() =>
+                          request("images", {
+                            id: chat.id,
+                            source: chat.source,
+                            before: m.offset,
+                          })
+                        }
+                      />
+                    )}
+                    {m.text && <CopyAction text={() => m.text} />}
                   </div>
                 ) : (
                   <article key={i}>
-                    <ReactMarkdown
-                      remarkPlugins={[remarkGfm]}
-                      skipHtml
-                      disallowedElements={["img", "a"]}
-                      unwrapDisallowed
-                    >
-                      {m.text}
-                    </ReactMarkdown>
+                    <Markdown text={m.text} />
+                    <CopyAction text={() => m.text} />
                   </article>
                 ),
               )}
-              {active && <div className="question">{draft}</div>}
+              {active && <div className="question">{active.text}</div>}
               {active && <article className="live">{active.answer}</article>}
               <div ref={end} />
             </section>
           </>
         )}
 
+        {away && chat && (
+          <button
+            className="latest"
+            onClick={() => end.current?.scrollIntoView()}
+          >
+            <ArrowDown size={16} />
+            回到最新
+          </button>
+        )}
+        {offline && <aside>{offline}</aside>}
         {(error || busy || active) && (
           <aside role="status">{error || busy || "正在回复…"}</aside>
         )}
-        {chat && !chat.revision && (
+        {chat && !active && !chat.revision && (
           <aside>仅浏览 · 此来源或当前状态暂不支持续聊</aside>
         )}
-        {chat?.revision && (
+        {(chat?.revision || active) && chat && (
           <form
             className="composer"
             onSubmit={(e) => {
@@ -872,7 +979,9 @@ export function Windows() {
                   key="stop"
                   onClick={(event) => {
                     event.preventDefault();
-                    active.abort.abort();
+                    request("sync", { stop: active.job })
+                      .then(() => sync())
+                      .catch(() => fail("停止失败，请检查连接"));
                   }}
                 >
                   <Square size={16} fill="currentColor" />
