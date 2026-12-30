@@ -4,17 +4,18 @@ import { submissionDiffView } from './task-diff'
 import { createElement, ArrowUp, PanelLeft, PanelRight, Search, Layers, SquareTerminal, RefreshCw,
   MessageSquare, Files, Server, GitPullRequest, Inbox, Clock, Archive, CheckCircle, Plus, ListChecks } from 'lucide'
 
-function icon(shape: typeof Search) {
+export function icon(shape: typeof Search) {
   return createElement(shape, { width: '16', height: '16', 'stroke-width': '1.7', 'aria-hidden': 'true' })
 }
 
-function brand() {
+export function brand() {
   return h('strong', { class: 'brand' }, icon(Layers), 'AgentGate')
 }
 
 export function decorateBoard(root: HTMLElement) {
   const header = root.querySelector('header')!
-  const hosts = header.querySelector('a')!
+  header.prepend(h('a', { href: '#/tasks', class: 'task-link' }, icon(Layers), '工作区'))
+  const hosts = header.querySelector('a[href="#/hosts"]')!
   hosts.replaceChildren(icon(Server), '主机')
   header.prepend(brand())
   const filters = root.querySelectorAll('.task-filters button')
@@ -33,7 +34,7 @@ export function attachWorkspace(root: HTMLElement, id: number, guard: <T>(p: Pro
   const head = root.querySelector('.chat-head')!
   const strip = root.querySelector('.chat-strip')!
   const back = head.querySelector('a')!
-  back.replaceChildren(icon(ListChecks), '任务')
+  back.replaceChildren(icon(Plus), '新对话')
   head.querySelector('a:last-child')!.prepend(icon(SquareTerminal))
   const input = h('input', { type: 'search', placeholder: '搜索项目或会话', 'aria-label': '搜索项目或会话' })
   const sessions = h('aside', { class: 'sessions' }, brand(), h('label', { class: 'find-field' }, icon(Search), input))

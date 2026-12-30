@@ -5,6 +5,7 @@
 import './style.css'
 import './workspace.css'
 import { attachWorkspace, decorateBoard } from './workspace'
+import { startView } from './start'
 import { api, ApiError, type Host, type User } from './api'
 import { h, mount, timeAgo } from './dom'
 import { terminalView } from './terminal'
@@ -19,7 +20,7 @@ const app = document.getElementById('app')!
 let me: User | null = null
 let cleanup: (() => void) | null = null // 离开页面时要做的清理（比如关闭终端连接）
 let wakeTerminal: (() => void) | null = null
-let afterLogin = '#/hosts'
+let afterLogin = '#/tasks'
 let version = ''
 
 function go(hash: string) {
@@ -119,7 +120,7 @@ function loginView() {
           try {
             me = (await api.login(user.value.trim(), pw.value)).user
             const target = afterLogin
-            afterLogin = '#/hosts'
+            afterLogin = '#/tasks'
             go(target)
           } catch (e) {
             err.show(e)
@@ -452,11 +453,16 @@ async function route() {
     rememberReturnLink()
     return path === '/login' ? loginView() : go('#/login')
   }
-  if (path === '/login') return go('#/hosts')
+  if (path === '/login') return go('#/tasks')
+  if (path === '/' || path === '/tasks') {
+    const controller = new AbortController()
+    cleanup = () => controller.abort()
+    return mount(app, startView(guarded, go, controller.signal))
+  }
 
   let m: RegExpMatchArray | null
   const detail = path.match(/^\/tasks\/(\d+)$/)
-  if (path === '/tasks' || detail) {
+  if (path === '/board' || detail) {
     const controller = new AbortController()
     cleanup = () => controller.abort()
     if (detail) return mount(app, taskDetailView(Number(detail[1]), guarded, controller.signal))

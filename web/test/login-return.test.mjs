@@ -47,6 +47,7 @@ async function browser(initialHash, expireOnHosts = false) {
   const modules = {
     './style.css': {},
     './workspace.css': {},
+    './start': { startView: () => node('workspace') },
     './workspace': { attachWorkspace: () => () => {} },
     './chat': { clearChats() {}, chatView: id => { taskID = id; return { root: node('chat'), dispose() {} } } },
     './api': { api, ApiError },
@@ -128,10 +129,10 @@ test('unauthenticated terminal deep link returns to its terminal after login', a
   assert.deepEqual(page.terminal, { id: 3, session: 'codex-phone' })
 })
 
-test('ordinary login returns to the hosts list', async () => {
+test('ordinary login opens the workspace', async () => {
   const page = await browser('#/login')
   await page.login()
-  assert.equal(page.location.hash, '#/hosts')
+  assert.equal(page.location.hash, '#/tasks')
   assert.equal(page.terminal, undefined)
 })
 

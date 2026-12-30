@@ -68,7 +68,7 @@ const workbenchGroups = [
   { id: 'archived', title: '已归档' },
 ] as const
 
-function taskListStatus(task: WorkbenchTask): { group: typeof workbenchGroups[number]['id']; label: string } {
+export function taskListStatus(task: WorkbenchTask): { group: typeof workbenchGroups[number]['id']; label: string } {
   const kind = task.latest?.kind
   if (task.archived_at) return { group: 'archived', label: task.cleaning ? '清理待核对' : task.cleaned_at ? '已清理目录' : '已归档' }
   const state = task.merge_state
