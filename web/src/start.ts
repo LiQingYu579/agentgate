@@ -18,7 +18,7 @@ export function clearStartDrafts() {
   lastProject = ''
 }
 
-export function startView(guard: Guard, go: (path: string) => void, signal: AbortSignal) {
+export function startView(guard: Guard, go: (path: string) => void, signal: AbortSignal, composeOnly = false) {
   const root = h('main', { class: 'studio' })
   const history = h('nav', { class: 'recents', 'aria-label': '最近会话' })
   const search = h('input', { type: 'search', placeholder: '搜索项目和会话', 'aria-label': '搜索项目和会话' })
@@ -40,8 +40,7 @@ export function startView(guard: Guard, go: (path: string) => void, signal: Abor
       h('a', { href: '#/board' }, icon(ListChecks), '任务看板')),
     h('div', { class: 'canvas' }, h('h1', {}, icon(Terminal), '开始工作'), composer, actions))
   root.append(sidebar, main)
-  const stop = watchChats(history, guard)
-  signal.addEventListener('abort', stop)
+  if (!composeOnly) signal.addEventListener('abort', watchChats(history, guard))
   search.oninput = () => {
     for (const row of history.querySelectorAll('a')) {
       row.hidden = !row.textContent?.toLowerCase().includes(search.value.trim().toLowerCase())
@@ -79,12 +78,16 @@ export function startView(guard: Guard, go: (path: string) => void, signal: Abor
   }
   let timer = 0
   signal.addEventListener('abort', () => clearTimeout(timer))
-  void refresh()
+  if (!composeOnly) void refresh()
 
   async function load() {
     try {
       const host = (await guard(api.hosts())).find(item => item.task_automatic)
       if (!host) {
+        if (composeOnly) {
+          mount(composer, h('p', { class: 'hint' }, '当前没有可派工的主机。'))
+          return
+        }
         mount(composer, h('a', { href: '#/hosts' }, icon(Server), '连接开发主机'),
           h('a', { href: '#/board' }, icon(Terminal), '绑定已有终端'))
         return
@@ -212,5 +215,5 @@ export function startView(guard: Guard, go: (path: string) => void, signal: Abor
     window.addEventListener('launchsettled', syncDraft, { signal })
   }
   void load()
-  return root
+  return composeOnly ? composer : root
 }

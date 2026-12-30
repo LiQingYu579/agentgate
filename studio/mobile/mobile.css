@@ -1,3 +1,82 @@
+.mobile-new.studio {
+  display: block;
+  padding: max(12px, env(safe-area-inset-top)) 16px;
+  max-width: 760px;
+  margin: auto;
+}
+.mobile-new header {
+  display: flex;
+  gap: 16px;
+  align-items: center;
+  margin-bottom: 20px;
+}
+.mobile-view .chat-strip {
+  display: none;
+}
+.mobile-view .chat-head {
+  padding: 4px 12px;
+}
+.mobile-view .chat-head a {
+  text-decoration: none;
+  color: var(--text);
+  font-size: 14px;
+}
+.mobile-view .page h1 {
+  font-size: 16px;
+  overflow-wrap: anywhere;
+}
+.mobile-view .page {
+  padding-top: max(12px, env(safe-area-inset-top));
+}
+.phone header h1 {
+  font-size: 19px;
+  margin-left: 6px;
+}
+.phone header > a {
+  background: #15734b;
+  border-radius: 8px;
+  justify-content: center;
+  width: 40px;
+  height: 40px;
+  padding: 0;
+}
+.phone header > a svg {
+  color: white;
+}
+.phone .tools {
+  position: relative;
+}
+.phone .tools summary {
+  display: grid;
+  place-items: center;
+  width: 44px;
+  height: 44px;
+  padding: 0;
+}
+.tools summary::-webkit-details-marker {
+  display: none;
+}
+.phone .tools > div {
+  position: absolute;
+  right: 0;
+  z-index: 5;
+  background: var(--card);
+  border: 1px solid var(--line);
+  padding: 10px;
+  border-radius: 8px;
+  min-width: 164px;
+  box-shadow: 0 4px 20px #0001;
+}
+.phone .tools button {
+  font-size: 14px;
+  color: var(--text);
+}
+.phone section .search {
+  margin: 12px 0 4px;
+}
+.phone section a strong {
+  font-size: 15px;
+}
 .phone {
   --accent: #15734b;
   display: flex;

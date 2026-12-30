@@ -11,6 +11,7 @@ import {
   Terminal,
   LogOut,
   RefreshCw,
+  Ellipsis,
 } from "lucide-react";
 import {
   api,
@@ -19,12 +20,13 @@ import {
   type WorkbenchTask,
   type Waiting,
 } from "../../web/src/api";
-import { taskListStatus } from "../../web/src/tasks";
+import { taskListStatus, taskDetailView } from "../../web/src/tasks";
+import { startView, clearStartDrafts } from "../../web/src/start";
+import { terminalView } from "../../web/src/terminal";
 import { chatView, clearChats, watchChats } from "../../web/src/chat";
 import "../../web/src/style.css";
 import "./mobile.css";
 
-const gateway = location.protocol + "//" + location.hostname + ":8080/#";
 const tabs = [
   ["对话", MessageSquare],
   ["待办", Inbox],
@@ -44,9 +46,15 @@ function App() {
   const [tick, refresh] = useState(0);
   const list = useRef<HTMLDivElement>(null);
   const chat = useRef<HTMLDivElement>(null);
-  const id = Number(hash.match(/^#\/tasks\/(\d+)\/chat$/)?.[1]);
+  const screen = /^#\/(new$|tasks\/\d+($|\?from=chat$|\/chat$)|term\/)/.test(
+    hash,
+  )
+    ? hash
+    : "";
+  const top = useRef(0);
   function reset() {
     clearChats();
+    clearStartDrafts();
     setTasks([]);
     setWaiting([]);
     search("");
@@ -75,24 +83,72 @@ function App() {
   }, []);
   useEffect(() => {
     if (!user) return;
-    if (id && chat.current) {
-      const v = chatView(id, guard);
-      chat.current.replaceChildren(v.root);
-      const forward = (e: MouseEvent) => {
-        const href = (e.target as Element).closest("a")?.getAttribute("href");
-        if (href && /^#\/(term\/|tasks\/\d+$)/.test(href)) {
-          e.preventDefault();
-          location.assign(gateway + href.slice(1));
-        }
-      };
-      v.root.addEventListener("click", forward);
-      return () => {
-        v.dispose();
-        v.root.remove();
-      };
-    }
     const controller = new AbortController();
     const signal = controller.signal;
+    if (screen && chat.current) {
+      const container = chat.current;
+      const task = screen.match(/^#\/tasks\/(\d+)/);
+      const term = screen.match(
+        /^#\/term\/(\d+)\/([A-Za-z0-9_-]{1,64})(?:\?(.*))?$/,
+      );
+      const go = (path: string) => {
+        location.hash = path;
+      };
+      let dispose: (() => void) | undefined;
+      if (screen === "#/new") {
+        container.replaceChildren(startView(guard, go, signal, true));
+      } else if (task && screen.endsWith("/chat")) {
+        const view = chatView(Number(task[1]), guard);
+        const detail = view.root.querySelector<HTMLAnchorElement>(
+          ".chat-head a:nth-child(2)",
+        );
+        if (detail) detail.href = "#/tasks/" + task[1] + "?from=chat";
+        container.replaceChildren(view.root);
+        dispose = view.dispose;
+      } else if (task) {
+        container.replaceChildren(
+          taskDetailView(
+            Number(task[1]),
+            guard,
+            signal,
+            screen.endsWith("?from=chat"),
+          ),
+        );
+      } else if (term) {
+        const params = new URLSearchParams(term[3]);
+        const id = params.get("task"),
+          role = params.get("role");
+        const from = params.get("from");
+        const back =
+          !id || from === "attention"
+            ? "#/tasks"
+            : "#/tasks/" + id + (from === "chat" ? "/chat" : "");
+        if (
+          (id !== null || role !== null) &&
+          (!id || !/^\d+$/.test(id) || (role !== "lead" && role !== "reviewer"))
+        ) {
+          go("#/tasks");
+        } else {
+          const view = terminalView(
+            Number(term[1]),
+            "主机 " + term[1],
+            term[2],
+            () => go(back),
+            id && (role === "lead" || role === "reviewer")
+              ? { id, role }
+              : undefined,
+          );
+          container.replaceChildren(view.root);
+          dispose = view.dispose;
+        }
+      } else go("#/tasks");
+      return () => {
+        controller.abort();
+        dispose?.();
+        container.replaceChildren();
+      };
+    }
+    if (list.current) list.current.scrollTop = top.current;
     let timer = 0,
       loading = false;
     const stop = watchChats(list.current!, guard);
@@ -125,7 +181,7 @@ function App() {
       clearTimeout(timer);
       stop();
     };
-  }, [user, id, tick]);
+  }, [user, screen, tick]);
   if (!user)
     return (
       <main className="phone login">
@@ -175,10 +231,25 @@ function App() {
         )}
       </main>
     );
-  if (id) return <div ref={chat} />;
+  if (screen)
+    return (
+      <main
+        className={screen === "#/new" ? "studio mobile-new" : "mobile-view"}
+      >
+        {screen === "#/new" && (
+          <header>
+            <a href="#/tasks">← 返回</a>
+            <strong>新建对话</strong>
+          </header>
+        )}
+        <div ref={chat} />
+      </main>
+    );
   const active = tasks.filter((t) => !t.archived_at);
   const todo = active.filter((t) => taskListStatus(t).group === "action");
-  const rows = (tab === 1 ? todo : active).filter((t) =>
+  const rows = (
+    tab === 1 ? todo : tab === 0 ? active.filter((t) => t.chat) : active
+  ).filter((t) =>
     ["#" + t.id, t.title, t.project, t.target]
       .join(" ")
       .toLowerCase()
@@ -191,7 +262,7 @@ function App() {
       <a
         key={t.id}
         data-chat={thread && state.group !== "done" ? t.id : undefined}
-        href={thread ? "#/tasks/" + t.id + "/chat" : gateway + "/tasks/" + t.id}
+        href={thread ? "#/tasks/" + t.id + "/chat" : "#/tasks/" + t.id}
       >
         <div>
           <small>
@@ -208,33 +279,50 @@ function App() {
     <main className="phone">
       <header>
         <Layers />
-        AgentGate
+        <h1>{tabs[tab][0]}</h1>
         <span />
-        <button title="刷新" onClick={() => refresh(tick + 1)}>
-          <RefreshCw />
-        </button>
-        <button
-          title="退出登录"
-          onClick={async () => {
-            try {
-              await api.logout();
-              reset();
-            } catch {
-              setError("退出失败，请重试");
-            }
-          }}
-        >
-          <LogOut />
-        </button>
+        <details className="tools">
+          <summary aria-label="更多操作">
+            <Ellipsis />
+          </summary>
+          <div>
+            <small>{stamp ? "同步于 " + stamp : "正在同步…"}</small>
+            <button
+              title="刷新"
+              onClick={(event) => {
+                event.currentTarget.closest("details")!.open = false;
+                refresh(tick + 1);
+              }}
+            >
+              <RefreshCw />
+              刷新
+            </button>
+            <button
+              title="退出登录"
+              onClick={async () => {
+                try {
+                  await api.logout();
+                  reset();
+                } catch {
+                  setError("退出失败，请重试");
+                }
+              }}
+            >
+              <LogOut />
+              退出登录
+            </button>
+          </div>
+        </details>
+        <a href="#/new" title="新建对话">
+          <Plus />
+        </a>
       </header>
-      <section ref={list}>
-        <div className="bar">
-          <h1>{tabs[tab][0]}</h1>
-          <small>{stamp ? "上次同步 " + stamp : "正在同步…"}</small>
-          <a href={gateway + "/tasks"} title="新建任务">
-            <Plus />
-          </a>
-        </div>
+      <section
+        ref={list}
+        onScroll={(e) => {
+          top.current = e.currentTarget.scrollTop;
+        }}
+      >
         <label className="search">
           <Search />
           <input
@@ -250,8 +338,7 @@ function App() {
             <a
               key={a.host_id + ":" + a.session + ":" + a.pane}
               href={
-                gateway +
-                "/term/" +
+                "#/term/" +
                 a.host_id +
                 "/" +
                 encodeURIComponent(a.session) +
@@ -286,7 +373,7 @@ function App() {
             )
           : rows.map(row)}
         {stamp && !rows.length && !(tab === 1 && waiting.length) && (
-          <p>{query ? "没有匹配结果" : "暂无记录"}</p>
+          <p>{query ? "没有匹配结果" : tab === 0 ? "暂无对话" : "暂无记录"}</p>
         )}
       </section>
       <nav>

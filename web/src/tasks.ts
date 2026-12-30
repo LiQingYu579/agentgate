@@ -811,7 +811,7 @@ function taskProgress(task: TaskDetail, attempt?: TaskHandoff, submission?: Task
     attempt?.error ? h('p', { class: 'error' }, attempt.error) : null)
 }
 
-export function taskDetailView(id: number, guard: Guard, signal?: AbortSignal) {
+export function taskDetailView(id: number, guard: Guard, signal?: AbortSignal, fromChat = false) {
   const requirement: RequirementDraft = {}
   const savedDrafts: HTMLElement[] = []
   const preserve = (source: string, value: string) => {
@@ -821,7 +821,8 @@ export function taskDetailView(id: number, guard: Guard, signal?: AbortSignal) {
       h('p', { class: 'hint' }, '请核对新进度。草稿仅在本页保留，离开前请复制需要的内容。'),
       h('textarea', { readOnly: true, rows: 3, value, 'aria-label': '上一轮草稿（仅供复制）' })))
   }
-  const root = h('div', { class: 'page' }, heading('#/tasks', '← 任务', '正在加载…'))
+  const detailHeading = (title: string) => fromChat ? heading(`#/tasks/${id}/chat`, '← 对话', title) : heading('#/tasks', '← 任务', title)
+  const root = h('div', { class: 'page' }, detailHeading('正在加载…'))
   let timer: ReturnType<typeof setTimeout> | undefined
   let loading = false
   let refreshRequested = false
@@ -894,7 +895,7 @@ export function taskDetailView(id: number, guard: Guard, signal?: AbortSignal) {
         return
       }
       rendered = key
-      const header = heading('#/tasks', '← 任务', task.title)
+      const header = detailHeading(task.title)
       const round = latest?.id ?? 0
       if (lastRound !== undefined && lastRound !== round) {
         const text = [manualForm?.draftText(), diffPanels.get(lastRound)?.pendingText()].filter(Boolean).join('\n\n')
@@ -968,7 +969,7 @@ export function taskDetailView(id: number, guard: Guard, signal?: AbortSignal) {
       }
       const line = errorLine()
       showError(line, error)
-      mount(root, heading('#/tasks', '← 任务', '任务'), line,
+      mount(root, detailHeading('任务'), line,
         h('button', { class: 'small secondary', type: 'button', onclick: () => void refresh() }, '重试'))
     } finally {
       loading = false
