@@ -1,3 +1,11 @@
+import {
+  Pin,
+  Archive,
+  Ellipsis,
+  ArchiveRestore,
+  PinOff,
+  Check,
+} from "lucide-react";
 import { SquarePen, Square, ImagePlus } from "lucide-react";
 import {
   Folder,
@@ -23,6 +31,25 @@ import ReactMarkdown from "react-markdown";
 import remarkGfm from "remark-gfm";
 import "./windows.css";
 
+type Job = {
+  chat: Conversation;
+  abort: AbortController;
+  answer: string;
+  text: string;
+  image: string;
+  model: string;
+};
+type Preference = { name?: string; pinned?: boolean; archived?: boolean };
+function keyOf(t: Thread) {
+  return t.source + ":" + t.id;
+}
+function preferences(): Record<string, Preference> {
+  try {
+    return JSON.parse(localStorage.getItem("threadPreferences") || "{}") || {};
+  } catch {
+    return {};
+  }
+}
 type Thread = {
   test?: boolean;
   directory?: string;
@@ -84,7 +111,39 @@ export function Windows() {
   }, []);
   const [source, select] = useState("");
   const [threads, setThreads] = useState<Thread[]>([]);
-  const [chat, open] = useState<Conversation>();
+  const [chat, setChat] = useState<Conversation>();
+  const current = useRef<Conversation | undefined>(undefined);
+  function open(next?: Conversation) {
+    current.current = next;
+    setChat(next);
+  }
+  const [jobs, setJobs] = useState<Record<string, Job>>({});
+  const [notices, notify] = useState<Record<string, string>>({});
+  const [prefs, setPrefs] = useState(preferences);
+  const [archive, showArchive] = useState(false);
+  const [editing, edit] = useState<Thread>();
+  const manager = useRef<HTMLDialogElement>(null);
+  function title(t: Thread) {
+    return prefs[keyOf(t)]?.name || t.title || "未命名对话";
+  }
+  function updatePreference(t: Thread, changes: Preference) {
+    const key = keyOf(t);
+    const next = { ...preferences(), [key]: { ...prefs[key], ...changes } };
+    localStorage.setItem("threadPreferences", JSON.stringify(next));
+    setPrefs(next);
+    manager.current?.close();
+  }
+  const active = chat ? jobs[keyOf(chat)] : undefined;
+
+  const savedImages = useRef(new Map<string, string>());
+  function saveDraft() {
+    if (!chat || active) return;
+    const key = chat.id ? keyOf(chat) : "";
+    drafts.current.set(key, draft);
+    if (image) savedImages.current.set(key, image);
+    else savedImages.current.delete(key);
+  }
+
   const [pair, setPair] = useState<Pair>();
   const [query, search] = useState("");
   const [draft, write] = useState("");
@@ -111,8 +170,8 @@ export function Windows() {
   const [model, setModel] = useState("");
   const [models, setModels] = useState<string[]>([]);
   const [image, setImage] = useState("");
-  const [answer, setAnswer] = useState("");
-  const controller = useRef<AbortController | null>(null);
+  const locked = !!busy || !!active;
+
   const picker = useRef<HTMLInputElement>(null);
   const [tests, showTests] = useState(false);
   const composer = useRef<HTMLTextAreaElement>(null);
@@ -145,7 +204,7 @@ export function Windows() {
     };
   }, [engine]);
   function create() {
-    if (chat) drafts.current.set(chat.id, draft);
+    saveDraft();
     const initial =
       directories.find(
         (t) => !project && t.directory && t.directory === chat?.directory,
@@ -163,7 +222,7 @@ export function Windows() {
     requestAnimationFrame(() => composer.current?.focus());
     setEngine(agent);
     setModel("");
-    setImage("");
+    setImage(savedImages.current.get("") || "");
     fail("");
     write(drafts.current.get("") || "");
     open({
@@ -194,82 +253,136 @@ export function Windows() {
     reader.readAsDataURL(file);
   }
   async function send() {
-    if (!chat || (!draft.trim() && !image) || busy) return;
+    if (!chat || (!draft.trim() && !image) || locked) return;
     const abort = new AbortController();
-    controller.current = abort;
-    setAnswer("");
-    await run("正在回复", async () => {
-      try {
-        const source = chat.source;
-        const response = await fetch("/bridge/stream", {
-          method: "POST",
-          headers: {
-            "X-Agentgate": "1",
-            Authorization: "Bearer " + (sessionStorage.getItem("bridge") || ""),
-          },
-          signal: abort.signal,
-          body: JSON.stringify({
-            source,
-            model,
-            image,
-            text: draft,
-            id: chat.id || target.id,
-            projectSource: chat.id ? "" : target.source,
-            revision: chat.revision,
-          }),
+    const pending = chat.id
+      ? chat
+      : {
+          ...chat,
+          id: "pending-" + crypto.randomUUID(),
+          title: draft.trim().slice(0, 80) || "图片对话",
+          updated: Date.now() / 1000,
+        };
+    const key = keyOf(pending);
+    const visible = () => current.current && keyOf(current.current) === key;
+    const follow = () => {
+      if (visible())
+        requestAnimationFrame(() => {
+          if (visible()) end.current?.scrollIntoView();
         });
-        if (!response.ok || !response.body) throw Error(await response.text());
-        const reader = response.body
-          .pipeThrough(new TextDecoderStream())
-          .getReader();
-        let buffer = "";
-        while (true) {
-          const { value, done } = await reader.read();
-          if (done) throw Error("连接中断，请刷新查看记录");
-          buffer += value;
-          const lines = buffer.split("\n");
-          buffer = lines.pop()!;
-          for (const line of lines) {
-            const event = JSON.parse(line);
-            if (event.error) throw Error(event.error);
-            if (event.delta) {
-              setAnswer((old) => old + event.delta);
-              requestAnimationFrame(() => end.current?.scrollIntoView());
-            }
-            if (event.conversation) {
-              const result = {
-                ...event.conversation,
-                source,
-                directory: chat.id ? chat.directory : target.directory,
-                test: chat.test,
-              };
-              localStorage.setItem("preferredAgent", source);
+    };
+    open(pending);
+    fail("");
+    if (!chat.id) {
+      select("");
+      filter("");
+      search("");
+      showTests(false);
+      showArchive(false);
+    }
+    drafts.current.delete(chat.id ? key : "");
+    savedImages.current.delete(chat.id ? key : "");
+    setJobs((old) => ({
+      ...old,
+      [key]: { chat: pending, abort, answer: "", text: draft, image, model },
+    }));
+    notify((old) => ({ ...old, [key]: "" }));
+    follow();
+    try {
+      const source = chat.source;
+      const response = await fetch("/bridge/stream", {
+        method: "POST",
+        headers: {
+          "X-Agentgate": "1",
+          Authorization: "Bearer " + (sessionStorage.getItem("bridge") || ""),
+        },
+        signal: abort.signal,
+        body: JSON.stringify({
+          source,
+          model,
+          image,
+          text: draft,
+          id: chat.id || target.id,
+          projectSource: chat.id ? "" : target.source,
+          revision: chat.revision,
+        }),
+      });
+      if (!response.ok || !response.body) throw Error(await response.text());
+      const reader = response.body
+        .pipeThrough(new TextDecoderStream())
+        .getReader();
+      let buffer = "";
+      while (true) {
+        const { value, done } = await reader.read();
+        if (done) throw Error("连接中断，请刷新查看记录");
+        buffer += value;
+        const lines = buffer.split("\n");
+        buffer = lines.pop()!;
+        for (const line of lines) {
+          const event = JSON.parse(line);
+          if (event.error) throw Error(event.error);
+          if (event.delta) {
+            setJobs((old) => ({
+              ...old,
+              [key]: { ...old[key], answer: old[key].answer + event.delta },
+            }));
+            const pane = log.current;
+            if (
+              pane &&
+              pane.scrollHeight - pane.scrollTop - pane.clientHeight < 100
+            )
+              follow();
+          }
+          if (event.conversation) {
+            const result = {
+              ...event.conversation,
+              source,
+              directory: chat.id ? chat.directory : target.directory,
+              test: chat.test,
+            };
+            localStorage.setItem("preferredAgent", source);
+            if (visible()) {
               open(result);
-              if (!chat.id) {
-                select("");
-                filter("");
-                search("");
-                showTests(false);
-              }
               write("");
               setImage("");
-              drafts.current.delete(chat.id);
-              setThreads((prev) => [
-                result,
-                ...prev.filter((t) => t.id !== result.id),
-              ]);
-              requestAnimationFrame(() => end.current?.scrollIntoView());
-              return;
-            }
+              requestAnimationFrame(() => {
+                if (current.current === result) end.current?.scrollIntoView();
+              });
+            } else notify((old) => ({ ...old, [keyOf(result)]: "新回复" }));
+            setThreads((prev) => [
+              result,
+              ...prev.filter((t) => keyOf(t) !== keyOf(result)),
+            ]);
+            return;
           }
         }
-      } catch (err) {
-        if (abort.signal.aborted) fail("已停止，请刷新查看已保存的消息");
-        else throw err;
-      } finally {
-        controller.current = null;
       }
-    });
+    } catch (err) {
+      const error = abort.signal.aborted
+        ? "已停止"
+        : err instanceof Error
+          ? err.message
+          : "发送失败";
+      if (visible()) {
+        open(chat);
+        fail(error);
+        if (!chat.id) setDirectory(target.id);
+      } else {
+        const draftKey = chat.id ? key : "";
+        if (!drafts.current.has(draftKey)) {
+          drafts.current.set(draftKey, draft);
+          savedImages.current.set(draftKey, image);
+        }
+        if (chat.id) notify((old) => ({ ...old, [key]: error }));
+        else fail("新对话" + error + "，请检查新建草稿");
+      }
+    } finally {
+      setJobs((old) => {
+        const next = { ...old };
+        delete next[key];
+        return next;
+      });
+    }
   }
   async function load() {
     const names: Record<string, string> = await request("sources");
@@ -290,9 +403,11 @@ export function Windows() {
     const all: Thread[] = lists.flat().sort((a, b) => b.updated - a.updated);
     setThreads(all);
     if (chat) {
-      if (chat.id) await read(chat);
-    } else if (all.length && matchMedia("(min-width:720px)").matches)
-      await read(all.find((t) => !isTest(t)) || all[0]);
+      if (chat.id && !active && current.current === chat) await read(chat);
+    } else if (all.length && matchMedia("(min-width:720px)").matches) {
+      const first = all.find((t) => !isTest(t) && !prefs[keyOf(t)]?.archived);
+      if (first) await read(first);
+    }
   }
   useEffect(() => {
     document.title = "AgentGate · 对话";
@@ -305,25 +420,38 @@ export function Windows() {
     });
   }, []);
   async function read(t: Thread) {
-    const result = await request("read", { id: t.id, source: t.source });
-    if (chat) drafts.current.set(chat.id, draft);
-    write(drafts.current.get(t.id) || "");
-    setImage("");
-    setModel("");
+    const key = keyOf(t);
+    const job = jobs[key];
+    saveDraft();
+    const result =
+      job?.chat || (await request("read", { id: t.id, source: t.source }));
+    notify((old) => ({ ...old, [key]: "" }));
+    write(job?.text || drafts.current.get(key) || "");
+    setImage(job?.image || savedImages.current.get(key) || "");
+    setModel(job?.model || "");
     setEngine("");
     open({ ...t, ...result, source: t.source });
     requestAnimationFrame(() => end.current?.scrollIntoView());
   }
   const projects = [...new Set(threads.map((t) => t.project))];
-  const filtered = threads.filter(
-    (t) =>
-      tests === isTest(t) &&
-      (!source || source === t.source) &&
-      (!project || project === t.project) &&
-      (t.title + " " + t.project + " " + agents[t.source])
-        .toLowerCase()
-        .includes(query.trim().toLowerCase()),
-  );
+  const pending = Object.values(jobs).map((j) => j.chat);
+  const filtered = [...pending, ...threads.filter((t) => !jobs[keyOf(t)])]
+    .filter(
+      (t) =>
+        (archive
+          ? prefs[keyOf(t)]?.archived
+          : !prefs[keyOf(t)]?.archived && tests === isTest(t)) &&
+        (!source || source === t.source) &&
+        (!project || project === t.project) &&
+        (title(t) + " " + t.title + " " + t.project + " " + agents[t.source])
+          .toLowerCase()
+          .includes(query.trim().toLowerCase()),
+    )
+    .sort(
+      (a, b) =>
+        Number(!!jobs[keyOf(b)]) - Number(!!jobs[keyOf(a)]) ||
+        Number(!!prefs[keyOf(b)]?.pinned) - Number(!!prefs[keyOf(a)]?.pinned),
+    );
   const options = Object.entries(agents)
     .map(([key, name]) => ({
       key,
@@ -434,11 +562,28 @@ export function Windows() {
           </select>
         </div>
         <div className="listhead">
-          <strong>{tests ? "测试对话" : "最近对话"}</strong>
+          <strong>
+            {archive ? "已归档" : tests ? "测试对话" : "最近对话"}
+          </strong>
+          <button
+            title="归档列表"
+            aria-pressed={archive}
+            onClick={() => {
+              showArchive(!archive);
+              showTests(false);
+              search("");
+              filter("");
+              select("");
+            }}
+          >
+            <Archive size={14} />
+            {archive ? "返回最近" : "归档"}
+          </button>
           {threads.some(isTest) && (
             <button
               aria-pressed={tests}
               onClick={() => {
+                showArchive(false);
                 showTests(!tests);
                 select("");
                 filter("");
@@ -452,28 +597,48 @@ export function Windows() {
         </div>
         <section>
           {filtered.map((t) => (
-            <button
-              key={t.source + t.id}
-              disabled={!!busy}
-              aria-pressed={t.id === chat?.id}
-              onClick={() => run("打开中", () => read(t))}
-            >
-              <span>
-                <b>{t.title || "未命名对话"}</b>
-                <small>
-                  <time>
-                    {new Date(t.updated * 1000).toLocaleString("zh-CN", {
-                      month: "numeric",
-                      day: "numeric",
-                      hour: "2-digit",
-                      minute: "2-digit",
-                    })}
-                  </time>
-                  <i className={t.source} />
-                  {agents[t.source]} · {t.project}
-                </small>
-              </span>
-            </button>
+            <div className="threadRow" key={keyOf(t)}>
+              <button
+                className="threadLink"
+                disabled={!!busy}
+                aria-pressed={!!chat && keyOf(t) === keyOf(chat)}
+                onClick={() => run("打开中", () => read(t))}
+              >
+                <span>
+                  <b>
+                    {prefs[keyOf(t)]?.pinned && <Pin size={13} />}
+                    {title(t)}
+                  </b>
+                  {(jobs[keyOf(t)] || notices[keyOf(t)]) && (
+                    <em>{jobs[keyOf(t)] ? "正在回复…" : notices[keyOf(t)]}</em>
+                  )}
+                  <small>
+                    <time>
+                      {new Date(t.updated * 1000).toLocaleString("zh-CN", {
+                        month: "numeric",
+                        day: "numeric",
+                        hour: "2-digit",
+                        minute: "2-digit",
+                      })}
+                    </time>
+                    <i className={t.source} />
+                    {agents[t.source]} · {t.project}
+                  </small>
+                </span>
+              </button>
+              {!jobs[keyOf(t)] && (
+                <button
+                  className="more"
+                  title="管理对话"
+                  onClick={() => {
+                    edit(t);
+                    manager.current?.showModal();
+                  }}
+                >
+                  <Ellipsis size={17} />
+                </button>
+              )}
+            </div>
           ))}
           {!filtered.length && !busy && <p>没有匹配的对话</p>}
         </section>
@@ -486,7 +651,7 @@ export function Windows() {
                 className="back"
                 title="返回"
                 onClick={() => {
-                  drafts.current.set(chat.id, draft);
+                  saveDraft();
                   open(undefined);
                 }}
                 disabled={!!busy}
@@ -494,12 +659,12 @@ export function Windows() {
                 <ArrowLeft />
               </button>
               <strong>
-                {chat.title || chat.project}
+                {title(chat) || chat.project}
                 <small>
                   {agents[chat.source]} · {chat.project}
                 </small>
               </strong>
-              {chat.id && (
+              {chat.id && !active && (
                 <button
                   title="刷新对话"
                   disabled={!!busy}
@@ -510,7 +675,7 @@ export function Windows() {
               )}
             </header>
             <section ref={log}>
-              {!!chat.before && (
+              {!active && !!chat.before && (
                 <button
                   disabled={!!busy}
                   onClick={() =>
@@ -555,16 +720,16 @@ export function Windows() {
                   </article>
                 ),
               )}
-              {busy === "正在回复" && <div className="question">{draft}</div>}
-              {busy === "正在回复" && (
-                <article className="live">{answer}</article>
-              )}
+              {active && <div className="question">{draft}</div>}
+              {active && <article className="live">{active.answer}</article>}
               <div ref={end} />
             </section>
           </>
         )}
 
-        {(error || busy) && <aside role="status">{error || busy + "…"}</aside>}
+        {(error || busy || active) && (
+          <aside role="status">{error || busy || "正在回复…"}</aside>
+        )}
         {chat && !chat.revision && (
           <aside>仅浏览 · 此来源或当前状态暂不支持续聊</aside>
         )}
@@ -583,7 +748,7 @@ export function Windows() {
                   工作文件夹
                   <select
                     aria-label="工作文件夹"
-                    disabled={!!busy}
+                    disabled={locked}
                     value={target?.id}
                     onChange={(e) => {
                       setDirectory(e.target.value);
@@ -611,7 +776,7 @@ export function Windows() {
                   助手
                   <select
                     aria-label="助手"
-                    disabled={!!busy}
+                    disabled={locked}
                     value={chat.source}
                     onChange={(e) => {
                       setEngine(e.target.value);
@@ -634,7 +799,7 @@ export function Windows() {
                 <button
                   type="button"
                   title="移除图片"
-                  disabled={!!busy}
+                  disabled={locked}
                   onClick={() => setImage("")}
                 >
                   <X size={16} />
@@ -656,7 +821,7 @@ export function Windows() {
               }}
               rows={2}
               maxLength={12000}
-              disabled={!!busy}
+              disabled={locked}
               value={draft}
               onChange={(e) => write(e.target.value)}
               placeholder={chat.id ? "继续对话 · 只读模式" : "想问点什么？"}
@@ -682,7 +847,7 @@ export function Windows() {
               <button
                 title="添加图片"
                 type="button"
-                disabled={!!busy}
+                disabled={locked}
                 onClick={() => picker.current?.click()}
               >
                 <ImagePlus size={19} />
@@ -690,7 +855,7 @@ export function Windows() {
               <select
                 aria-label="模型"
                 value={model}
-                disabled={!!busy}
+                disabled={locked}
                 onFocus={() => setEngine(chat.source)}
                 onChange={(e) => setModel(e.target.value)}
               >
@@ -700,14 +865,14 @@ export function Windows() {
                 ))}
               </select>
               <small>只读</small>
-              {busy === "正在回复" ? (
+              {active ? (
                 <button
                   type="button"
                   title="停止生成"
                   key="stop"
                   onClick={(event) => {
                     event.preventDefault();
-                    controller.current?.abort();
+                    active.abort.abort();
                   }}
                 >
                   <Square size={16} fill="currentColor" />
@@ -716,7 +881,7 @@ export function Windows() {
                 <button
                   key="send"
                   title="发送"
-                  disabled={!!busy || (!draft.trim() && !image)}
+                  disabled={locked || (!draft.trim() && !image)}
                 >
                   <ArrowUp />
                 </button>
@@ -726,6 +891,74 @@ export function Windows() {
         )}
       </div>
       {!chat && (busy || error) && <aside>{error || busy}</aside>}
+      <dialog ref={manager} className="manage" onClose={() => edit(undefined)}>
+        {editing && (
+          <>
+            <header>
+              <strong>管理对话</strong>
+              <button title="关闭" onClick={() => manager.current?.close()}>
+                <X size={18} />
+              </button>
+            </header>
+            <form
+              key={keyOf(editing)}
+              onSubmit={(e) => {
+                e.preventDefault();
+                updatePreference(editing, {
+                  name: String(
+                    new FormData(e.currentTarget).get("name"),
+                  ).trim(),
+                });
+              }}
+            >
+              <input
+                name="name"
+                aria-label="对话标题"
+                defaultValue={title(editing)}
+                placeholder="对话标题"
+              />
+              <button title="保存名称">
+                <Check size={18} />
+                保存
+              </button>
+            </form>
+            <button
+              onClick={() =>
+                updatePreference(editing, {
+                  pinned: !prefs[keyOf(editing)]?.pinned,
+                })
+              }
+            >
+              {prefs[keyOf(editing)]?.pinned ? (
+                <>
+                  <PinOff size={17} />
+                  取消置顶
+                </>
+              ) : (
+                <>
+                  <Pin size={17} />
+                  置顶
+                </>
+              )}
+            </button>
+            <button
+              onClick={() => updatePreference(editing, { archived: !archive })}
+            >
+              {archive ? (
+                <>
+                  <ArchiveRestore size={17} />
+                  移回最近对话
+                </>
+              ) : (
+                <>
+                  <Archive size={17} />
+                  归档
+                </>
+              )}
+            </button>
+          </>
+        )}
+      </dialog>
       <dialog ref={dialog}>
         <header>
           <strong>手机配对</strong>

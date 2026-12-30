@@ -145,11 +145,15 @@ func (b *bridge) api(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "仅浏览", 403)
 		return
 	}
-	if _, busy := b.active.LoadOrStore(q.ID, true); busy {
-		http.Error(w, "正在回复", 409)
-		return
+	// For new conversations q.ID identifies a folder selection, not the new thread.
+	if q.ProjectSource == "" {
+		key := q.Source + ":" + q.ID
+		if _, busy := b.active.LoadOrStore(key, true); busy {
+			http.Error(w, "正在回复", 409)
+			return
+		}
+		defer b.active.Delete(key)
 	}
-	defer b.active.Delete(q.ID)
 	s.send(w, r, selected, q)
 }
 
