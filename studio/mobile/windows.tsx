@@ -112,6 +112,9 @@ export function Windows() {
   const [chat, setChat] = useState<Conversation>();
   const current = useRef<Conversation | undefined>(undefined);
   function open(next?: Conversation) {
+    if (next?.id && !next.id.startsWith("pending-"))
+      sessionStorage.setItem("lastThread", keyOf(next));
+    else if (!next || !next.id) sessionStorage.removeItem("lastThread");
     current.current = next;
     setChat(next);
   }
@@ -169,6 +172,19 @@ export function Windows() {
   const [project, filter] = useState("");
   const log = useRef<HTMLElement>(null);
   const drafts = useRef(new Map<string, string>());
+  function cachedDraft(key: string) {
+    return (
+      drafts.current.get(key) ?? sessionStorage.getItem("draft:" + key) ?? ""
+    );
+  }
+  function changeDraft(value: string) {
+    write(value);
+    if (!chat) return;
+    const key = chat.id ? keyOf(chat) : "";
+    drafts.current.set(key, value);
+    if (value) sessionStorage.setItem("draft:" + key, value);
+    else sessionStorage.removeItem("draft:" + key);
+  }
   const [engine, setEngine] = useState("");
   const [model, setModel] = useState("");
   const [models, setModels] = useState<string[]>([]);
@@ -227,7 +243,7 @@ export function Windows() {
     setModel("");
     setImage(savedImages.current.get("") || "");
     fail("");
-    write(drafts.current.get("") || "");
+    write(cachedDraft(""));
     open({
       id: "",
       project: initial.project,
@@ -284,8 +300,7 @@ export function Windows() {
       showTests(false);
       showArchive(false);
     }
-    drafts.current.delete(chat.id ? key : "");
-    savedImages.current.delete(chat.id ? key : "");
+    saveDraft();
     setJobs((old) => ({
       ...old,
       [key]: { chat: pending, job, answer: "", text: draft, image, model },
@@ -306,6 +321,12 @@ export function Windows() {
         revision: chat.revision,
       });
       setEditOnce(false);
+      const sentKey = chat.id ? key : "";
+      if (cachedDraft(sentKey) === draft) {
+        drafts.current.delete(sentKey);
+        sessionStorage.removeItem("draft:" + sentKey);
+        savedImages.current.delete(sentKey);
+      }
       localStorage.setItem("preferredAgent", source);
       if (!seen.current.has(job)) accepted.current.add(job);
       sync();
@@ -512,7 +533,7 @@ export function Windows() {
     };
   }, [ready, running]);
 
-  async function load() {
+  async function load(savedPrefs = prefs) {
     const names: Record<string, string> = await request("sources");
     setAgents(names);
     const lists = await Promise.all(
@@ -532,33 +553,70 @@ export function Windows() {
     setThreads(all);
     if (chat) {
       if (chat.id && !active && current.current === chat) await read(chat);
-    } else if (all.length && matchMedia("(min-width:720px)").matches) {
-      const first = all.find((t) => !isTest(t) && !prefs[keyOf(t)]?.archived);
-      if (first) await read(first);
+    } else if (all.length) {
+      const recent = all.filter(
+        (t) => !isTest(t) && !savedPrefs[keyOf(t)]?.archived,
+      );
+      const last = recent.find(
+        (t) => keyOf(t) === sessionStorage.getItem("lastThread"),
+      );
+      if (last) await read(last);
+      else if (recent.length && matchMedia("(min-width:720px)").matches)
+        await read(recent[0]);
     }
   }
   useEffect(() => {
     document.title = "AgentGate · 对话";
-    run("正在连接", async () => {
-      if (!local && ticket) {
-        await request("connect", {}, ticket);
+    let stopped = false,
+      connecting = false,
+      paired = false;
+    let timer: number;
+    async function connect() {
+      if (stopped || connecting) return;
+      connecting = true;
+      setBusy("正在连接");
+      fail("");
+      try {
+        if (!local && ticket && !paired) {
+          await request("connect", {}, ticket);
+          paired = true;
+        }
+        const initial = await request("sync", { import: preferences() });
+        setPrefs(initial.prefs || {});
+        localStorage.removeItem("threadPreferences");
+        for (const task of initial.tasks)
+          if (task.Status !== "running" && task.Status !== "approval")
+            seen.current.add(task.ID);
+        await load(initial.prefs || {});
+        markReady(true);
+        stopped = true;
+        if (!local)
+          request("notifications")
+            .then((r) => {
+              setPushing(r.enabled);
+              setPushKey(r.key);
+            })
+            .catch(() => {});
+      } catch (err) {
+        if (err instanceof Error && err.message.includes("配对")) {
+          fail(err.message);
+          stopped = true;
+        } else {
+          fail("连接中断，正在重连…");
+          timer = window.setTimeout(connect, 3500);
+        }
+      } finally {
+        connecting = false;
+        setBusy("");
       }
-      const initial = await request("sync", { import: preferences() });
-      setPrefs(initial.prefs || {});
-      localStorage.removeItem("threadPreferences");
-      for (const task of initial.tasks)
-        if (task.Status !== "running" && task.Status !== "approval")
-          seen.current.add(task.ID);
-      await load();
-      markReady(true);
-      if (!local)
-        request("notifications")
-          .then((r) => {
-            setPushing(r.enabled);
-            setPushKey(r.key);
-          })
-          .catch(() => {});
-    });
+    }
+    connect();
+    window.addEventListener("online", connect);
+    return () => {
+      stopped = true;
+      clearTimeout(timer);
+      window.removeEventListener("online", connect);
+    };
   }, []);
   async function read(t: Thread) {
     const key = keyOf(t);
@@ -568,7 +626,7 @@ export function Windows() {
       job?.chat || (await request("read", { id: t.id, source: t.source }));
     notify((old) => ({ ...old, [key]: "" }));
     write(
-      drafts.current.get(key) ||
+      cachedDraft(key) ||
         (job && submitted.current.has(job.job) ? job.text : ""),
     );
     setImage(job?.image || savedImages.current.get(key) || "");
@@ -1028,7 +1086,7 @@ export function Windows() {
               maxLength={12000}
               disabled={locked}
               value={draft}
-              onChange={(e) => write(e.target.value)}
+              onChange={(e) => changeDraft(e.target.value)}
               placeholder={
                 canEdit && editOnce
                   ? "本次可修改文件，发送后需确认"
