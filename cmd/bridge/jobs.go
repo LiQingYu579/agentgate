@@ -8,6 +8,7 @@ import (
 )
 
 type task struct {
+	Reviewer, Phase, Notes, Revision                          string
 	Folder                                                    string
 	approve                                                   chan struct{}
 	ID, Source, Thread, Project, Text, Answer, Result, Status string
@@ -16,6 +17,10 @@ type task struct {
 }
 
 func (b *bridge) start(w http.ResponseWriter, generate func(context.Context, entry, prompt, func(string)) params, e entry, q prompt) {
+	if q.Reviewer != "" && (q.Reviewer != "desktop" && q.Reviewer != "cursor" && q.Reviewer != "claude" || q.Reworks < 0 || q.Reworks > 5 || q.ReviewModel != "" && !modelName.MatchString(q.ReviewModel)) {
+		http.Error(w, "评审配置无效", 400)
+		return
+	}
 	if !uuid.MatchString(q.Job) {
 		http.Error(w, "任务编号无效", 400)
 		return
@@ -47,6 +52,7 @@ func (b *bridge) start(w http.ResponseWriter, generate func(context.Context, ent
 		t.approve = make(chan struct{})
 		go b.push("有修改请求待审批")
 	}
+	t.Reviewer = q.Reviewer
 	b.tasks[q.Job] = t
 	go func() {
 		defer cancel()
@@ -62,25 +68,36 @@ func (b *bridge) start(w http.ResponseWriter, generate func(context.Context, ent
 				allowed = b.canWrite(e.Cwd)
 			}
 		}
+		status := "done"
 		if allowed && ctx.Err() == nil {
-			result = generate(ctx, e, q, func(delta string) {
+			emit := func(delta string) {
 				b.mu.Lock()
 				t.Answer += delta
 				b.mu.Unlock()
-			})
+			}
+			result = generate(ctx, e, q, emit)
+			if result != nil && q.Reviewer != "" {
+				result, status = b.loop(ctx, t, e, q, result, generate, emit, review)
+			}
 		}
 		b.mu.Lock()
 		defer b.mu.Unlock()
 		switch {
-		case result != nil:
+		case result != nil && ctx.Err() == nil:
 			t.Result = result["id"].(string)
-			t.Status = "done"
+			t.Status = status
 		case ctx.Err() == context.Canceled:
 			t.Status = "stopped"
 		case ctx.Err() == context.DeadlineExceeded:
 			t.Status = "timeout"
 		default:
 			t.Status = "failed"
+		}
+		if t.Status == "acceptance" {
+			go b.push("评审通过，等你验收")
+			t.Text = ""
+			t.Answer = ""
+			return
 		}
 		if t.Status == "done" {
 			go b.push("任务已完成")
@@ -96,15 +113,21 @@ func (b *bridge) start(w http.ResponseWriter, generate func(context.Context, ent
 
 func (b *bridge) syncState(w http.ResponseWriter, r *http.Request) {
 	var q struct {
-		Stop, Key, Approve string
-		Change             preference
-		Import             map[string]preference
+		Stop, Key, Approve, Accept, Reject string
+		Change                             preference
+		Import                             map[string]preference
 	}
 	if json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<20)).Decode(&q) != nil {
 		http.Error(w, "请求无效", 400)
 		return
 	}
 	b.mu.Lock()
+	for id, status := range map[string]string{q.Accept: "done", q.Reject: "returned"} {
+		if t := b.tasks[id]; t != nil && t.Status == "acceptance" {
+			t.Status = status
+			time.AfterFunc(time.Hour, func() { b.mu.Lock(); delete(b.tasks, t.ID); b.mu.Unlock() })
+		}
+	}
 	if t := b.tasks[q.Approve]; t != nil && t.Status == "approval" && q.Stop == "" {
 		t.Status = "running"
 		close(t.approve)

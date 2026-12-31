@@ -12,6 +12,8 @@ import (
 )
 
 type prompt struct {
+	Reviewer, ReviewModel                                   string
+	Reworks                                                 int
 	Write                                                   bool
 	Source, ProjectSource, ID, Revision, Model, Text, Image string
 	Before                                                  int64

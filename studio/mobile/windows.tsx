@@ -110,7 +110,37 @@ export function Windows() {
   }, []);
   const [source, select] = useState("");
   const [threads, setThreads] = useState<Thread[]>([]);
-  const [reviewTasks, setReviewTasks] = useState<ReviewTask[]>([]);
+  const [reviewTasks, setReviewTasks] = useState<
+    Array<
+      ReviewTask & {
+        Reviewer?: string;
+        Source: string;
+        Phase?: string;
+        Notes?: string;
+        Revision?: string;
+        Started: number;
+      }
+    >
+  >([]);
+  const [reviewer, chooseReviewer] = useState("");
+  const [reviewModel, chooseReviewModel] = useState("");
+  const [reworks, setReworks] = useState(2);
+  const [reviewOptions, setReviewOptions] = useState<string[]>([]);
+  useEffect(() => {
+    let live = true;
+    setReviewOptions([]);
+    if (reviewer)
+      request("models", { source: reviewer })
+        .then((list) => {
+          if (live) setReviewOptions(list);
+        })
+        .catch(() => {
+          if (live) fail("评审模型列表不可用，可用默认模型");
+        });
+    return () => {
+      live = false;
+    };
+  }, [reviewer]);
   const [chat, setChat] = useState<Conversation>();
   const current = useRef<Conversation | undefined>(undefined);
   function open(next?: Conversation) {
@@ -142,6 +172,20 @@ export function Windows() {
     }
   }
   const active = chat ? jobs[keyOf(chat)] : undefined;
+  const delivery = (t: Thread) =>
+    reviewTasks
+      .filter((r) => r.Reviewer && r.Result === t.id && r.Source === t.source)
+      .sort((a, b) => b.Started - a.Started)[0];
+  const report = chat && delivery(chat);
+  const phase = reviewTasks.find((r) => r.ID === active?.job)?.Phase;
+  const labels: Record<string, string> = {
+    acceptance: "评审通过 · 等你验收",
+    blocked: "评审未确认",
+    limit: "达到返工上限",
+    changed: "对话已变化，已暂停",
+    done: "已验收",
+    returned: "已退回",
+  };
 
   const savedImages = useRef(new Map<string, string>());
   function saveDraft() {
@@ -315,6 +359,9 @@ export function Windows() {
         source,
         job,
         write: !!canEdit && editOnce,
+        reviewer,
+        reviewModel,
+        reworks,
         model,
         image,
         text: draft,
@@ -823,12 +870,14 @@ export function Windows() {
                     {prefs[keyOf(t)]?.pinned && <Pin size={13} />}
                     {title(t)}
                   </b>
+                  {delivery(t)?.Status === "acceptance" && <em>等你验收</em>}
                   {(jobs[keyOf(t)] || notices[keyOf(t)]) && (
                     <em>
                       {jobs[keyOf(t)]?.approval
                         ? "等你确认"
                         : jobs[keyOf(t)]
-                          ? "正在回复…"
+                          ? reviewTasks.find((r) => r.ID === jobs[keyOf(t)].job)
+                              ?.Phase || "正在回复…"
                           : notices[keyOf(t)]}
                     </em>
                   )}
@@ -955,6 +1004,7 @@ export function Windows() {
               {active && <div className="question">{active.text}</div>}
               {chat.id &&
                 chat.revision &&
+                !report &&
                 !active &&
                 ["desktop", "cursor"].includes(chat.source) &&
                 chat.messages.length > 0 &&
@@ -972,6 +1022,44 @@ export function Windows() {
                   />
                 )}
               {active && <article className="live">{active.answer}</article>}
+              {!active && report && (
+                <div className="review">
+                  <strong>
+                    {agents[report.Reviewer!]} · {labels[report.Status]}
+                  </strong>
+                  <Markdown text={report.Notes || "请查看主会话的最新结果"} />
+                  {report.Status === "acceptance" &&
+                    (report.Revision === chat.revision ? (
+                      <div className="tools">
+                        <button
+                          onClick={() =>
+                            request("sync", { reject: report.ID })
+                              .then(() => {
+                                sync();
+                                composer.current?.focus();
+                              })
+                              .catch(() => fail("退回失败"))
+                          }
+                        >
+                          退回
+                        </button>
+                        <button
+                          style={{ width: "auto" }}
+                          onClick={() =>
+                            request("sync", { accept: report.ID })
+                              .then(sync)
+                              .catch(() => fail("验收失败"))
+                          }
+                        >
+                          <Check size={16} />
+                          验收通过
+                        </button>
+                      </div>
+                    ) : (
+                      <small>已有更新，请重新评审</small>
+                    ))}
+                </div>
+              )}
               <div ref={end} />
             </section>
           </>
@@ -1012,7 +1100,7 @@ export function Windows() {
           </div>
         )}
         {(error || busy || (active && !active.approval)) && (
-          <aside role="status">{error || busy || "正在回复…"}</aside>
+          <aside role="status">{error || busy || phase || "正在回复…"}</aside>
         )}
         {chat && !active && !chat.revision && (
           <aside>仅浏览 · 此来源或当前状态暂不支持续聊</aside>
@@ -1123,6 +1211,50 @@ export function Windows() {
                 }
               }}
             />
+            {!active && (
+              <div className="autoReview">
+                <select
+                  aria-label="自动评审"
+                  value={reviewer}
+                  onChange={(e) => {
+                    chooseReviewer(e.target.value);
+                    chooseReviewModel("");
+                  }}
+                >
+                  <option value="">自动评审 · 关</option>
+                  {available.map((k) => (
+                    <option key={k} value={k}>
+                      {agents[k]} 评审
+                    </option>
+                  ))}
+                </select>
+                {reviewer && (
+                  <>
+                    <select
+                      aria-label="评审模型"
+                      value={reviewModel}
+                      onChange={(e) => chooseReviewModel(e.target.value)}
+                    >
+                      <option value="">默认评审模型</option>
+                      {reviewOptions.map((m) => (
+                        <option key={m}>{m}</option>
+                      ))}
+                    </select>
+                    <select
+                      aria-label="返工上限"
+                      value={reworks}
+                      onChange={(e) => setReworks(Number(e.target.value))}
+                    >
+                      {[0, 1, 2, 3, 4, 5].map((n) => (
+                        <option key={n} value={n}>
+                          {n ? "最多返工 " + n + " 次" : "仅评审"}
+                        </option>
+                      ))}
+                    </select>
+                  </>
+                )}
+              </div>
+            )}
             <div className="tools">
               <input
                 hidden
