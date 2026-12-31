@@ -82,7 +82,13 @@ func (e *entry) askClaude(ctx context.Context, q prompt, emit func(string)) erro
 	}
 	var buf bytes.Buffer
 	json.NewEncoder(&buf).Encode(params{"type": "user", "message": params{"role": "user", "content": content}})
+	if q.Effort != "" {
+		args = append(args, "--effort", q.Effort)
+	}
 	cmd := exec.CommandContext(ctx, claudeBinary(), args...)
+	if err := q.main.apply(cmd); err != nil {
+		return err
+	}
 	cmd.Dir = strings.TrimPrefix(e.Cwd, `\\?\`)
 	cmd.Stdin = &buf
 	out, err := cmd.StdoutPipe()

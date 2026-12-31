@@ -36,9 +36,14 @@ func (c *rpc) close() {
 	c.cmd.Process.Kill()
 	c.cmd.Wait()
 }
-func connect(ctx context.Context, home string) (*rpc, error) {
+func connect(ctx context.Context, home string, credentials ...account) (*rpc, error) {
 	cmd := exec.CommandContext(ctx, "codex", "app-server")
 	cmd.Env = append(os.Environ(), "CODEX_HOME="+home)
+	if len(credentials) > 0 {
+		if err := credentials[0].apply(cmd); err != nil {
+			return nil, err
+		}
+	}
 	in, err := cmd.StdinPipe()
 	if err != nil {
 		return nil, err
@@ -113,7 +118,12 @@ func (c *rpc) models() ([]string, error) {
 }
 func (c *rpc) ask(t *entry, q prompt, emit func(string)) error {
 	var resumed struct{ Thread thread }
+
 	settings := params{"cwd": t.Cwd, "sandbox": "read-only", "approvalPolicy": "never"}
+	if q.main.ID != "" {
+		settings["modelProvider"] = "agentgate"
+		settings["model"] = q.Model
+	}
 	method := "thread/start"
 	if t.ID != "" {
 		method = "thread/resume"
@@ -137,6 +147,9 @@ func (c *rpc) ask(t *entry, q prompt, emit func(string)) error {
 	}
 	if q.Model != "" {
 		args["model"] = q.Model
+	}
+	if q.Effort != "" {
+		args["effort"] = q.Effort
 	}
 	var started struct{ Turn turn }
 	if err := c.call("turn/start", args, &started); err != nil {

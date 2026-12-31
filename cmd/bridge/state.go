@@ -20,6 +20,7 @@ type preference struct {
 	Archived bool   `json:"archived"`
 }
 type settings struct {
+	Accounts                  []account
 	VAPIDPublic, VAPIDPrivate string
 	Subscription              json.RawMessage
 	Prefs                     map[string]preference

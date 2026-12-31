@@ -27,11 +27,17 @@ func review(ctx context.Context, s source, q prompt, dir, answer string) verdict
 		if q.ReviewModel != "" {
 			args = append(args, "--model", q.ReviewModel)
 		}
+		if q.ReviewEffort != "" {
+			args = append(args, "--effort", q.ReviewEffort)
+		}
 		cmd = exec.CommandContext(ctx, claudeBinary(), args...)
 	} else {
 		args := []string{"exec", "--ephemeral", "--sandbox", "read-only", "--skip-git-repo-check"}
 		if q.ReviewModel != "" {
 			args = append(args, "--model", q.ReviewModel)
+		}
+		if q.ReviewEffort != "" {
+			args = append(args, "-c", "model_reasoning_effort="+q.ReviewEffort)
 		}
 		cmd = exec.CommandContext(ctx, "codex", append(args, "-")...)
 		cmd.Env = append(os.Environ(), "CODEX_HOME="+s.Root)
@@ -39,6 +45,9 @@ func review(ctx context.Context, s source, q prompt, dir, answer string) verdict
 	}
 	cmd.Dir = strings.TrimPrefix(dir, `\\?\`)
 	cmd.Stdin = strings.NewReader(instruction + "\n" + string(input))
+	if q.review.apply(cmd) != nil {
+		return verdict{}
+	}
 	out, err := cmd.Output()
 	if err != nil {
 		return verdict{}

@@ -115,6 +115,14 @@ func (b *bridge) api(w http.ResponseWriter, r *http.Request) {
 		b.syncState(w, r)
 		return
 	}
+	if r.URL.Path == "/bridge/accounts" {
+		b.accounts(w, r)
+		return
+	}
+	if r.URL.Path == "/bridge/detect" {
+		b.detect(w, r)
+		return
+	}
 	var q prompt
 	if json.NewDecoder(http.MaxBytesReader(w, r.Body, 6<<20)).Decode(&q) != nil || b.sources[q.Source].Root == "" {
 		http.Error(w, "来源不可用", 400)
@@ -190,6 +198,10 @@ func (b *bridge) api(w http.ResponseWriter, r *http.Request) {
 	}
 	if q.Write && (r.URL.Path != "/bridge/start" || s.Pattern != "" || !b.canWrite(selected.Cwd)) {
 		http.Error(w, "电脑未授权修改此文件夹", 403)
+		return
+	}
+	if !b.configure(&q) {
+		http.Error(w, "账号或模型不可用，请重新选择", 400)
 		return
 	}
 	s.send(w, r, selected, q, b)

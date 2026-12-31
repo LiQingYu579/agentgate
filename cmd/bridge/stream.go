@@ -12,6 +12,8 @@ import (
 )
 
 type prompt struct {
+	Account, ReviewAccount, Effort, ReviewEffort            string
+	main, review                                            account
 	Reviewer, ReviewModel                                   string
 	Reworks                                                 int
 	Write                                                   bool
@@ -121,7 +123,7 @@ func (s source) generate(ctx context.Context, e entry, q prompt, emit func(strin
 		err = e.askClaude(ctx, q, emit)
 	} else {
 		var c *rpc
-		c, err = connect(ctx, s.Root)
+		c, err = connect(ctx, s.Root, q.main)
 		if err == nil {
 			defer c.close()
 			err = c.ask(&e, q, emit)

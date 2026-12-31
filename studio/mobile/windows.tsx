@@ -1,5 +1,7 @@
 import { Bell, BellRing } from "lucide-react";
 import { Review, type ReviewTask } from "./review";
+import { Accounts, Options, type Account, type Profile } from "./accounts";
+import { Save } from "lucide-react";
 import {
   Pin,
   Archive,
@@ -123,6 +125,50 @@ export function Windows() {
     >
   >([]);
   const [reviewer, chooseReviewer] = useState("");
+  const [accounts, setAccounts] = useState<Account[]>([]);
+  const [account, setAccount] = useState("");
+  const [reviewAccount, setReviewAccount] = useState("");
+  const [effort, setEffort] = useState("");
+  const [reviewEffort, setReviewEffort] = useState("");
+  const [profiles, setProfiles] = useState<Record<string, Profile>>(() =>
+    JSON.parse(localStorage.getItem("agProfiles") || "{}"),
+  );
+  function saveProfile() {
+    if (!chat) return;
+    const name = prompt("预设名称")?.trim();
+    if (!name) return;
+    const next = {
+      ...profiles,
+      [name]: {
+        agent: chat.source,
+        model,
+        account,
+        effort,
+        reviewer,
+        reviewAccount,
+        reviewModel,
+        reviewEffort,
+        reworks,
+      },
+    };
+    localStorage.setItem("agProfiles", JSON.stringify(next));
+    setProfiles(next);
+  }
+  function useProfile(p: Profile) {
+    if (!chat || !p) return;
+    if (!chat.id) {
+      open({ ...chat, source: p.agent });
+      setEngine(p.agent);
+    }
+    setAccount(p.account);
+    setModel(p.model);
+    setEffort(p.effort);
+    chooseReviewer(p.reviewer);
+    chooseReviewModel(p.reviewModel);
+    setReviewAccount(p.reviewAccount);
+    setReviewEffort(p.reviewEffort);
+    setReworks(p.reworks);
+  }
   const [reviewModel, chooseReviewModel] = useState("");
   const [reworks, setReworks] = useState(2);
   const [reviewOptions, setReviewOptions] = useState<string[]>([]);
@@ -254,7 +300,6 @@ export function Windows() {
   const target = directories.find((t) => t.id === directory) || directories[0];
   useEffect(() => {
     setModels([]);
-    setModel("");
     if (!engine) return;
     let current = true;
     request("models", { source: engine })
@@ -286,6 +331,8 @@ export function Windows() {
     const agent = available.includes(preferred) ? preferred : "desktop";
     requestAnimationFrame(() => composer.current?.focus());
     setEngine(agent);
+    setAccount("");
+    setEffort("");
     setModel("");
     setImage(savedImages.current.get("") || "");
     fail("");
@@ -359,6 +406,10 @@ export function Windows() {
         source,
         job,
         write: !!canEdit && editOnce,
+        account,
+        effort,
+        reviewAccount,
+        reviewEffort,
         reviewer,
         reviewModel,
         reworks,
@@ -639,6 +690,9 @@ export function Windows() {
             seen.current.add(task.ID);
         await load(initial.prefs || {});
         markReady(true);
+        request("accounts")
+          .then((r) => setAccounts(r.accounts))
+          .catch(() => fail("读取账号失败"));
         stopped = true;
         if (!local)
           request("notifications")
@@ -681,6 +735,8 @@ export function Windows() {
     );
     setImage(job?.image || savedImages.current.get(key) || "");
     setModel(job?.model || "");
+    setAccount("");
+    setEffort("");
     setEngine("");
     open({ ...t, ...result, source: t.source });
     requestAnimationFrame(() => end.current?.scrollIntoView());
@@ -717,6 +773,12 @@ export function Windows() {
         <header>
           <Layers size={21} color="#128572" />
           <strong>AgentGate</strong>
+          <Accounts
+            accounts={accounts}
+            refresh={setAccounts}
+            request={request}
+            agents={agents}
+          />
           {!local && (
             <button
               title={pushing ? "关闭通知" : "开启通知"}
@@ -1152,6 +1214,8 @@ export function Windows() {
                     value={chat.source}
                     onChange={(e) => {
                       setEngine(e.target.value);
+                      setAccount("");
+                      setEffort("");
                       setModel("");
                       open({ ...chat, source: e.target.value });
                     }}
@@ -1212,12 +1276,72 @@ export function Windows() {
               }}
             />
             {!active && (
+              <details className="profileOptions">
+                <summary>
+                  执行配置 ·{" "}
+                  {accounts.find((a) => a.ID === account)?.Name ||
+                    (account ? "账号失效" : "本机配置")}{" "}
+                  · {effort || "默认推理"}
+                </summary>
+                <div className="autoReview">
+                  <Options
+                    title="主执行"
+                    agent={chat.source}
+                    accounts={accounts}
+                    id={account}
+                    effort={effort}
+                    setEffort={setEffort}
+                    onChange={(id) => {
+                      setAccount(id);
+                      setModel(
+                        accounts.find((a) => a.ID === id)?.Models[0] || "",
+                      );
+                    }}
+                  />
+                  {reviewer && (
+                    <Options
+                      title="评审"
+                      agent={reviewer}
+                      accounts={accounts}
+                      id={reviewAccount}
+                      effort={reviewEffort}
+                      setEffort={setReviewEffort}
+                      onChange={(id) => {
+                        setReviewAccount(id);
+                        chooseReviewModel(
+                          accounts.find((a) => a.ID === id)?.Models[0] || "",
+                        );
+                      }}
+                    />
+                  )}
+                  <select
+                    aria-label="应用预设"
+                    value=""
+                    onChange={(e) => useProfile(profiles[e.target.value])}
+                  >
+                    <option value="">应用预设</option>
+                    {Object.entries(profiles)
+                      .filter(([, p]) => !chat.id || p.agent === chat.source)
+                      .map(([name]) => (
+                        <option key={name}>{name}</option>
+                      ))}
+                  </select>
+                  <button title="保存预设" type="button" onClick={saveProfile}>
+                    <Save size={15} />
+                    保存预设
+                  </button>
+                </div>
+              </details>
+            )}
+            {!active && (
               <div className="autoReview">
                 <select
                   aria-label="自动评审"
                   value={reviewer}
                   onChange={(e) => {
                     chooseReviewer(e.target.value);
+                    setReviewAccount("");
+                    setReviewEffort("");
                     chooseReviewModel("");
                   }}
                 >
@@ -1235,8 +1359,12 @@ export function Windows() {
                       value={reviewModel}
                       onChange={(e) => chooseReviewModel(e.target.value)}
                     >
-                      <option value="">默认评审模型</option>
-                      {reviewOptions.map((m) => (
+                      {!reviewAccount && <option value="">默认评审模型</option>}
+                      {(reviewAccount
+                        ? accounts.find((a) => a.ID === reviewAccount)
+                            ?.Models || []
+                        : reviewOptions
+                      ).map((m) => (
                         <option key={m}>{m}</option>
                       ))}
                     </select>
@@ -1281,8 +1409,11 @@ export function Windows() {
                 onFocus={() => setEngine(chat.source)}
                 onChange={(e) => setModel(e.target.value)}
               >
-                <option value="">默认模型</option>
-                {models.map((m) => (
+                {!account && <option value="">默认模型</option>}
+                {(account
+                  ? accounts.find((a) => a.ID === account)?.Models || []
+                  : models
+                ).map((m) => (
                   <option key={m}>{m}</option>
                 ))}
               </select>
