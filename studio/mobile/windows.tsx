@@ -1,4 +1,5 @@
 import { Bell, BellRing } from "lucide-react";
+import { Review, type ReviewTask } from "./review";
 import {
   Pin,
   Archive,
@@ -109,6 +110,7 @@ export function Windows() {
   }, []);
   const [source, select] = useState("");
   const [threads, setThreads] = useState<Thread[]>([]);
+  const [reviewTasks, setReviewTasks] = useState<ReviewTask[]>([]);
   const [chat, setChat] = useState<Conversation>();
   const current = useRef<Conversation | undefined>(undefined);
   function open(next?: Conversation) {
@@ -412,6 +414,7 @@ export function Windows() {
         prefs: Record<string, Preference>;
       } = await request("sync");
       disconnect("");
+      setReviewTasks(data.tasks);
       setPrefs(data.prefs || {});
       setWritable(data.writable || "");
       const known = new Set(data.tasks.map((t) => t.ID));
@@ -950,6 +953,24 @@ export function Windows() {
                 ),
               )}
               {active && <div className="question">{active.text}</div>}
+              {chat.id &&
+                chat.revision &&
+                !active &&
+                ["desktop", "cursor"].includes(chat.source) &&
+                chat.messages.length > 0 &&
+                !chat.messages.at(-1)?.user && (
+                  <Review
+                    key={keyOf(chat) + chat.revision}
+                    thread={chat}
+                    request={request}
+                    tasks={reviewTasks}
+                    append={(text) => {
+                      if (!draft.includes(text))
+                        changeDraft([draft, text].filter(Boolean).join("\n\n"));
+                      composer.current?.focus();
+                    }}
+                  />
+                )}
               {active && <article className="live">{active.answer}</article>}
               <div ref={end} />
             </section>

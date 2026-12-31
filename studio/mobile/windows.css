@@ -469,3 +469,8 @@
   white-space: nowrap;
   flex-shrink: 0;
 }
+.win .review{border-top:1px solid var(--line);margin:14px 0;padding:10px 0;line-height:1.65}
+.win .review>button{color:var(--green);margin:4px 0;min-height:44px}
+.win .review dialog{width:min(92vw,620px);max-width:92vw;text-align:left}
+.win .review textarea{height:min(46dvh,380px);background:var(--bg);padding:12px;line-height:1.6}
+.win .review dialog>button{color:white;background:var(--green);margin:12px 0 0 auto}
