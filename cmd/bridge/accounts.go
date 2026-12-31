@@ -21,6 +21,9 @@ type account struct {
 }
 
 func (a account) compatible(agent string) bool {
+	if agent == "api" {
+		return a.Protocol == "chat"
+	}
 	if agent == "claude" {
 		return a.Protocol == "messages"
 	}
@@ -31,7 +34,7 @@ func validAccount(a account) bool {
 	if err != nil || u.Scheme != "https" || u.Hostname() == "" || u.User != nil || u.RawQuery != "" || u.Fragment != "" || strings.ContainsAny(a.Endpoint, "\r\n\"\\") {
 		return false
 	}
-	if a.Name == "" || len(a.Models) == 0 || a.Protocol != "messages" && a.Protocol != "responses" {
+	if a.Name == "" || len(a.Models) == 0 || a.Protocol != "messages" && a.Protocol != "responses" && a.Protocol != "chat" {
 		return false
 	}
 	for _, m := range a.Models {
@@ -156,6 +159,9 @@ func (b *bridge) configure(q *prompt) bool {
 		return false
 	}
 	if q.Reviewer != "" {
+		if q.Reviewer == "api" && (q.ReviewAccount == "" || q.ReviewEffort != "") {
+			return false
+		}
 		q.review, ok = resolve(q.ReviewAccount, q.Reviewer, q.ReviewModel, q.ReviewEffort)
 	}
 	return ok

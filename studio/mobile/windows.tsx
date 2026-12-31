@@ -175,7 +175,7 @@ export function Windows() {
   useEffect(() => {
     let live = true;
     setReviewOptions([]);
-    if (reviewer)
+    if (reviewer && reviewer !== "api")
       request("models", { source: reviewer })
         .then((list) => {
           if (live) setReviewOptions(list);
@@ -1087,7 +1087,8 @@ export function Windows() {
               {!active && report && (
                 <div className="review">
                   <strong>
-                    {agents[report.Reviewer!]} · {labels[report.Status]}
+                    {agents[report.Reviewer!] || report.Reviewer} ·{" "}
+                    {labels[report.Status]}
                   </strong>
                   <Markdown text={report.Notes || "请查看主会话的最新结果"} />
                   {report.Status === "acceptance" &&
@@ -1298,7 +1299,7 @@ export function Windows() {
                       );
                     }}
                   />
-                  {reviewer && (
+                  {reviewer && reviewer !== "api" && (
                     <Options
                       title="评审"
                       agent={reviewer}
@@ -1337,8 +1338,20 @@ export function Windows() {
               <div className="autoReview">
                 <select
                   aria-label="自动评审"
-                  value={reviewer}
+                  value={reviewer === "api" ? "api:" + reviewAccount : reviewer}
                   onChange={(e) => {
+                    const account = accounts.find(
+                      (a) =>
+                        a.Protocol === "chat" &&
+                        "api:" + a.ID === e.target.value,
+                    );
+                    if (account) {
+                      chooseReviewer("api");
+                      setReviewAccount(account.ID);
+                      setReviewEffort("");
+                      chooseReviewModel(account.Models[0]);
+                      return;
+                    }
                     chooseReviewer(e.target.value);
                     setReviewAccount("");
                     setReviewEffort("");
@@ -1346,6 +1359,19 @@ export function Windows() {
                   }}
                 >
                   <option value="">自动评审 · 关</option>
+                  {accounts
+                    .filter((a) => a.Protocol === "chat")
+                    .map((a) => (
+                      <option key={a.ID} value={"api:" + a.ID}>
+                        {a.Name} · API 评审
+                      </option>
+                    ))}
+                  {reviewer === "api" &&
+                    !accounts.some((a) => a.ID === reviewAccount) && (
+                      <option value={"api:" + reviewAccount}>
+                        评审账号已失效
+                      </option>
+                    )}
                   {available.map((k) => (
                     <option key={k} value={k}>
                       {agents[k]} 评审

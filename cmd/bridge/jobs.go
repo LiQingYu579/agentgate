@@ -17,7 +17,7 @@ type task struct {
 }
 
 func (b *bridge) start(w http.ResponseWriter, generate func(context.Context, entry, prompt, func(string)) params, e entry, q prompt) {
-	if q.Reviewer != "" && (q.Reviewer != "desktop" && q.Reviewer != "cursor" && q.Reviewer != "claude" || q.Reworks < 0 || q.Reworks > 5 || q.ReviewModel != "" && !modelName.MatchString(q.ReviewModel)) {
+	if q.Reviewer != "" && (q.Reviewer != "desktop" && q.Reviewer != "cursor" && q.Reviewer != "claude" && q.Reviewer != "api" || q.Reworks < 0 || q.Reworks > 5 || q.ReviewModel != "" && !modelName.MatchString(q.ReviewModel)) {
 		http.Error(w, "评审配置无效", 400)
 		return
 	}
@@ -53,6 +53,9 @@ func (b *bridge) start(w http.ResponseWriter, generate func(context.Context, ent
 		go b.push("有修改请求待审批")
 	}
 	t.Reviewer = q.Reviewer
+	if q.Reviewer == "api" {
+		t.Reviewer = q.ReviewModel
+	}
 	b.tasks[q.Job] = t
 	go func() {
 		defer cancel()
